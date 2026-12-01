@@ -1,0 +1,61 @@
+# Lens from flare (stage 1, experimental)
+
+Tools for finding a lens prescription whose flare, rendered by the stock
+FlareSim+ engine, matches a reference. Nothing here changes the engine.
+Plan and history: the project's `planning/lens_from_flare_handover.md`.
+
+## Pieces
+
+- `ghost_probe.cpp` builds `flaresim_ghost_probe` (CPU only, part of the
+  normal `-DFLARESIM_BUILD_PLUGINS=OFF` build). It traces every ghost pair
+  A-B of each lens with the node's ray setup (parallel rays over the front
+  surface, round iris, 650/550/450 nm, the engine's area boost) and prints one
+  JSON line per lens. For each light position and ghost, it records:
+  - centre in frame widths from the frame centre (+y up),
+  - RMS spread,
+  - RGB energy,
+  - a visibility score (energy / area), used to pick the ghosts a viewer notices.
+
+  Only light that lands inside the frame is counted, because that is all a
+  plate can show. A coarse 48x48 pass finds the part of the pupil that gets through, then an
+  N x N pass (`--grid`, 24 by default) fills it.
+
+  ```
+  flaresim_ghost_probe --fov 40 --light 0.25,0.12 --light -0.3,0.08 --list lenses.txt > db.jsonl
+  ```
+
+- `lens_match.py` scores a candidate lens against a reference, which is a few
+  ghosts, each measured at two or more light positions. The ghosts are paired
+  by optimal assignment, with a cost built from:
+  - position error, in units of 3% of frame width,
+  - log size error (25%),
+  - log aspect error (20%),
+  - log brightness error (2x, after one global gain).
+
+  Bright ghosts in the candidate that the reference doesn't have are penalised.
+  `check_match()` is the pass/fail check: every reference ghost must be within
+  3% of frame width at every light, with size within 25% and aspect within 20%.
+
+## Findings so far (2026-12-01)
+
+- **Measure at the real light positions.** A ghost's position is not a fixed
+  multiple of the light's position. Many ghosts drift 10-30% off a straight
+  line as the light moves, so candidates must be probed where the reference's
+  light actually was.
+- **Grid 16 is enough for the library pass.** Its median position difference
+  from grid 40 is 0.2% of frame width. Run the final check at grid 32.
+- **Library pass time.** About 5 minutes for 1,366 spherical lenses on 4 CPU
+  cores at grid 16.
+- **Hidden-lens test** (`tests/hidden_lens_test.py`, 20 spherical and 9
+  anamorphic lenses). The reference had camera and light errors added: field of
+  view ±5%, light position ±1.5%, one ghost missing, and per-ghost noise.
+  - **Lens is in the library:** the true lens ranked #1 in 19 of 20 spherical
+    cases, and the result passed all 8 ghosts. 4 of 6 anamorphic cases passed;
+    the 2 misses were fisheyes with attachments.
+  - **Lens is not in the library:** the closest other lens gets a median of 3
+    of 8 ghosts right on spherical lenses, and about 1 of 8 on anamorphics.
+  - **Attachment glass matters.** A different attachment glass alone (SF6
+    instead of BK7) moves the ghosts enough that the base lens ranks #13-#494.
+  - **What it means:** the search identifies lenses well, but a lens that isn't
+    in the library needs the refinement step, especially of the anamorphic
+    attachment.

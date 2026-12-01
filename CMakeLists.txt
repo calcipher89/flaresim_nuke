@@ -144,6 +144,15 @@ if(FLARESIM_BUILD_TESTS)
     target_link_libraries(flaresim_ghost_mesh_test PRIVATE Threads::Threads)
     add_test(NAME ghost_mesh COMMAND flaresim_ghost_mesh_test)
 
+    # Lens-from-flare matcher: measures every ghost of a lens (tools/lens_match).
+    add_executable(flaresim_ghost_probe tools/lens_match/ghost_probe.cpp src/ghost.cpp
+                   src/lens.cpp src/trace.cpp)
+    target_include_directories(flaresim_ghost_probe PRIVATE src)
+    target_link_libraries(flaresim_ghost_probe PRIVATE Threads::Threads)
+    if(NOT MSVC)
+        target_compile_options(flaresim_ghost_probe PRIVATE -O3)
+    endif()
+
     add_executable(flaresim_preview_test src/preview_test.cpp)
     target_include_directories(flaresim_preview_test PRIVATE src)
     target_link_libraries(flaresim_preview_test PRIVATE flaresim_preview)
