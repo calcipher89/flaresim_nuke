@@ -119,3 +119,10 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
 - The uncoated attachment is needed: coated, its streak is about 25x too faint.
 - Haze and Flare Gain are per shot: the reference light varies ~4x between
   takes, and frame 58 carries a wide veil (radius ~0.7) the other takes don't.
+- Look v2 (pass 4): sharper, longer starburst (Scale 0.15, Softness 0.005,
+  Reach 2, Gain 15). Its six spikes already sit at the reference's angles
+  (45/105/165/225/285/345 degrees); they were just too soft. Frame 58 gets
+  per-shot settings in the look's `_per_frame` (wide haze, radius 0.67) and a
+  border flare: no ghost of the lens brightens the frame corners, so it's a
+  dirt image (`tests/make_border_flare.py`) on the dirt input, Dirt Gain 0.12.
+  The veil in 58 is now within about 10 % per ring.

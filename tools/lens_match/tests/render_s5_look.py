@@ -1,14 +1,15 @@
-"""Stage 5 of the lens-from-flare matcher: render the Fujinon-based APL 50 lens with a
-starter look (global knobs only, plus a colour-only ghost override) at each reference
-frame's light position, field of view and stop, and save a compare script.
+"""Stages 5-6 of the lens-from-flare matcher: render the Fujinon-based APL 50 lens with a
+look (global knobs only, plus a colour-only ghost override) at each reference frame's
+light position, field of view and stop, and save a compare script.
 
 Usage (Windows, from the folder holding the FujiAPL50_*.lens files and the look):
   "C:\\Program Files\\Nuke15.1v3\\Nuke15.1.exe" -t render_s5_look.py [LOOK.json] [TAG] [lens1,lens2]
-  defaults: look_pass1.json, p1, FujiAPL50_c0,FujiAPL50_c1
 Reads  ..\\..\\hawk_refs\\hawk_lenses_v001_####.png  (only for the compare script)
-Writes <TAG>\\<c0|c1>_<frame>.exr (1920x800, rgba + flare/haze/starburst layers),
+Writes <TAG>\\<c0|c1>_<frame>.exr (1920x800, rgba + flare/haze/starburst/dirt layers),
        <TAG>\\<TAG>_log.txt, hawk_<TAG>_compare.nk
-The starter look is looks/hawk_apl50_fujinon_starter.json.
+A look's optional "_per_frame" {"58": {knob: value, "_dirt_image": "x.exr"}} holds per-shot
+settings (frame 58's wide veil and border flare; make the image with make_border_flare.py).
+The look is looks/hawk_apl50_fujinon_starter.json.
 """
 import os, sys, time, traceback
 import json
@@ -44,9 +45,9 @@ def set_knobs(node, pairs):
         kn.setValue(v)
 
 def main():
-    log('render_s5 %s %s' % (LOOKF, TAG)); log('  %s Nuke %s' % (time.strftime('%Y-%m-%d %H:%M:%S'), nuke.NUKE_VERSION_STRING))
+    log('render_s6 %s %s' % (LOOKF, TAG)); log('  %s Nuke %s' % (time.strftime('%Y-%m-%d %H:%M:%S'), nuke.NUKE_VERSION_STRING))
     nuke.addFormat('1920 800 1.0 Hawk_2x40'); nuke.root()['format'].setValue('Hawk_2x40')
-    for layer in ('flare', 'haze', 'starburst'):
+    for layer in ('flare', 'haze', 'starburst', 'dirt'):
         nuke.Layer(layer, ['%s.%s' % (layer, c) for c in ('red', 'green', 'blue')])
     x0 = 0
     for li, lens in enumerate(LENSES):
@@ -67,6 +68,15 @@ def main():
                              ('fov_use_sensor', False), ('fov_auto_v', True), ('fov_h', FOV),
                              ('ghost_render', 'Smooth'), ('quality', 'High'),
                              ('output_layers', True)])
+            # Per-shot settings (e.g. frame 58's wide veil and border flare): knobs, plus an
+            # optional dirt image (Read into the dirt input) for the border flare.
+            pf = dict(look.get('_per_frame', {}).get(str(on), {}))
+            dimg = pf.pop('_dirt_image', None)
+            if pf:
+                set_knobs(node, sorted(pf.items())); log('  per-shot: %s' % pf)
+            if dimg:
+                rd = nuke.nodes.Read(file=os.path.join(HERE, dimg).replace('\\', '/'), name='Dirt_' + key)
+                node.setInput(3, rd); log('  dirt image %s' % dimg)
             log('  flare_gain %s haze %s starburst %s overrides %r' % (node['flare_gain'].value(),
                 node['haze_gain'].value(), node['starburst_gain'].value(), node['ghost_overrides'].value()))
             node.setXYpos(x0 + 220 * fi, 300 + 400 * li)
