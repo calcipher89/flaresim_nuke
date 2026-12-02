@@ -137,3 +137,15 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   the rays (6, seed 1396273, angle 139.27) draw the dominant 45/225 degree
   spike pair plus four faint uneven spikes; starburst gain down to 5. Haze
   core tint warmer (core R/G 0.85 vs ref 0.93).
+- Look v6b (pass 9, stage 9): the reference spikes are broad soft wedges
+  (11-15 degrees wide), not lines, so the rays are now one wide pair (2 rays,
+  seed 1920692, angle -95.376 puts them at 45/225; width 4.5, length 0.06,
+  gain 3). The starburst is used as the soft white core bloom (gain 13,
+  scale 0.2, softness 0.02, warm tint): frame 47's core is within ~5 % out to
+  60 px. Streak colour bluer; haze core tint less red (47 mid ring R/G 0.72 vs
+  ref 0.65). Spike strength is per shot (the flashlight adds to it): frame 58
+  gets Flare Gain 1.2, a bigger core (starburst gain 38, softness 0.05) and a
+  16-ray star (gain 4, width 2.5). Border flare image flipped
+  (`make_border_flare.py --flip`) so it peaks bottom-right. Fresh review:
+  ~7.5/10. Open: frame 58 core edge too hard and its star too regular, streak
+  thinner and less blue than the reference, 225 wedge fades slower.

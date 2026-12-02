@@ -1,7 +1,7 @@
 {
   "flaresim_look_version": 1,
-  "name": "Hawk APL 50 lens-match look v4",
-  "description": "Starter look for the Fujinon-based lens matched to the Hawk APL 50 reference (lens_match stage 5). Global knobs only: blue-lavender haze, blue-white starburst, horizontal streak from two rays, oval tint. Flare Gain and Haze Gain are per shot (the reference light varies ~4x between takes).",
+  "name": "Hawk APL 50 lens-match look v6b",
+  "description": "Starter look for the Fujinon-based lens matched to the Hawk APL 50 reference (lens_match stage 5). Global knobs only: blue-lavender haze, soft blue-white starburst with broad 45/225 ray wedges, horizontal streak from the 0-1 ghost, oval tint. Flare Gain, Haze Gain and spike strength (Starburst/Rays Gain) are per shot (the reference light varies ~4x between takes).",
   "lens": "",
   "knobs": {
     "flare_gain": 0.8,
@@ -15,8 +15,8 @@
     "haze_gain": 0.0247,
     "haze_radius": 0.12,
     "starburst_enable": true,
-    "starburst_gain": 5.0,
-    "starburst_scale": 0.15,
+    "starburst_gain": 13.0,
+    "starburst_scale": 0.2,
     "haze_shape": 0.85,
     "haze_tint": [
       0.576,
@@ -24,34 +24,36 @@
       2.184
     ],
     "haze_aspect": 1.5,
-    "starburst_reach": 2.0,
+    "starburst_reach": 1.2,
     "res_independent": true,
     "res_ref_width": 1920.0,
     "starburst_fringe": 0.2,
     "haze_core_tint": [
-      3.8,
+      3.2,
       2.577,
-      1.351
+      1.35
     ],
-    "starburst_softness": 0.005,
-    "rays_gain": 2.0,
-    "rays_count": 6,
-    "rays_seed": 1396273,
-    "rays_angle": 139.27,
+    "starburst_softness": 0.02,
+    "rays_gain": 3.0,
+    "rays_count": 2,
+    "rays_seed": 1920692,
+    "rays_angle": -95.376,
     "rays_spread": 360.0,
-    "rays_length": 0.1,
-    "rays_width": 0.6,
-    "ghost_overrides": "8-16 color=0.33,0.93,2.19 blur=0.005; 0-1 streak=5.2,0.1875,0.001,16 streak_color=0.88,1,1.14; 2-3 off",
+    "rays_length": 0.06,
+    "rays_width": 4.5,
+    "ghost_overrides": "8-16 color=0.33,0.93,2.19 blur=0.008; 0-1 streak=5.2,0.1875,0.001,16 streak_color=0.7,0.95,1.35; 2-3 off",
     "starburst_tint": [
-      0.85,
-      0.97,
-      1.25
+      1.2,
+      1.0,
+      0.85
     ],
     "rays_tint": [
       1.0,
       1.0,
       1.0
-    ]
+    ],
+    "dirt_softness": 0.002,
+    "dirt_scatter": 0.0
   },
   "_per_frame": {
     "58": {
@@ -70,9 +72,19 @@
       ],
       "dirt_enable": true,
       "dirt_gain": 0.18,
-      "dirt_softness": 0.002,
-      "dirt_scatter": 0.0,
-      "_dirt_image": "border_flare_v2_1920x800.exr"
+      "_dirt_image": "border_flare_v3_1920x800.exr",
+      "flare_gain": 1.2,
+      "starburst_gain": 38.0,
+      "rays_gain": 4.0,
+      "starburst_softness": 0.05,
+      "starburst_tint": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "rays_count": 16,
+      "rays_length": 0.07,
+      "rays_width": 2.5
     }
   }
 }
