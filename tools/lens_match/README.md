@@ -48,6 +48,21 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   python3 measure_ref.py spec.json --jitter   # box-sensitivity table
   ```
 
+- `match_ref.py` (stage 3) scores probed lenses against `measure_ref.py`
+  output: each labelled ghost must be one ghost pair in every frame it was
+  seen, prominent enough to be what the eye sees, with no unmatched ghost
+  much brighter.  `shortlist.py` picks lenses from a coarse library pass.
+- `refine.py` adjusts a lens with a front attachment (attachment power,
+  glass, apertures, spacing, coating, small curvature changes) within
+  plausibility limits, and writes one .lens per reference stop.
+
+  ```
+  python3 match_ref.py measured.json spec.json APL50          # probe arguments
+  flaresim_ghost_probe <those> --coarse 24 --grid 12 --list lib.txt > db.jsonl
+  python3 shortlist.py measured.json spec.json APL50 db.jsonl 40 > short.txt
+  python3 refine.py measured.json spec.json APL50 START.lens -o out.lens --focal 50
+  ```
+
 ## Findings so far (2026-12-01)
 
 - **Measure at the real light positions.** A ghost's position is not a fixed
@@ -81,3 +96,12 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   size and aspect.
 - The stop changes between frames (T2.2-T4), which changes ghost size, so
   each frame needs its own stop.
+
+## Stage 3 findings (2026-12-02)
+
+- APL 50: the big oval passes in all 5 frames, with no unwanted bright ghost,
+  for two refined lenses (a 50/1.4 and a 45/4 with a ~124 mm attachment). The
+  small warm spot seen in one frame does not.
+- V-Lite 35: not reached; the reference measurements look inconsistent.
+- A score that ignores brightness entirely matches big ghosts to faint ones;
+  the matched ghost must be among the frame's most visible.
