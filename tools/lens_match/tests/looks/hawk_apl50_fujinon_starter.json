@@ -1,6 +1,6 @@
 {
   "flaresim_look_version": 1,
-  "name": "Hawk APL 50 lens-match look v2",
+  "name": "Hawk APL 50 lens-match look v3",
   "description": "Starter look for the Fujinon-based lens matched to the Hawk APL 50 reference (lens_match stage 5). Global knobs only: blue-lavender haze, blue-white starburst, horizontal streak from two rays, oval tint. Flare Gain and Haze Gain are per shot (the reference light varies ~4x between takes).",
   "lens": "",
   "knobs": {
@@ -12,16 +12,16 @@
     "ghost_blur": 0.0012,
     "ghost_blur_passes": 3,
     "haze_enable": true,
-    "haze_gain": 0.0232,
-    "haze_radius": 0.08,
+    "haze_gain": 0.0247,
+    "haze_radius": 0.12,
     "starburst_enable": true,
     "starburst_gain": 15.0,
     "starburst_scale": 0.15,
-    "haze_shape": 0.999,
+    "haze_shape": 0.85,
     "haze_tint": [
-      0.557,
-      1.026,
-      1.739
+      0.576,
+      1.0,
+      2.184
     ],
     "haze_aspect": 1.5,
     "starburst_reach": 2.0,
@@ -29,9 +29,9 @@
     "res_ref_width": 1920.0,
     "starburst_fringe": 0.2,
     "haze_core_tint": [
-      1.379,
-      1.385,
-      1.178
+      2.617,
+      2.577,
+      1.351
     ],
     "starburst_softness": 0.005,
     "rays_gain": 5.7,
@@ -41,7 +41,7 @@
     "rays_spread": 360.0,
     "rays_length": 0.12,
     "rays_width": 0.3,
-    "ghost_overrides": "8-16 color=0.88,0.99,1.46",
+    "ghost_overrides": "8-16 color=0.33,0.93,2.19 blur=0.005",
     "starburst_tint": [
       0.85,
       0.97,
@@ -56,17 +56,23 @@
   "_per_frame": {
     "58": {
       "haze_radius": 0.67,
-      "haze_gain": 1.34,
+      "haze_shape": 0.999,
+      "haze_gain": 1.0,
       "haze_tint": [
-        0.91,
-        0.954,
-        1.354
+        0.2,
+        0.2,
+        2.2
+      ],
+      "haze_core_tint": [
+        9.6,
+        10.15,
+        0.94
       ],
       "dirt_enable": true,
-      "dirt_gain": 0.12,
+      "dirt_gain": 0.18,
       "dirt_softness": 0.002,
       "dirt_scatter": 0.0,
-      "_dirt_image": "border_flare_1920x800.exr"
+      "_dirt_image": "border_flare_v2_1920x800.exr"
     }
   }
 }

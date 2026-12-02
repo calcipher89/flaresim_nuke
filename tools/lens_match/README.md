@@ -126,3 +126,8 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   border flare: no ghost of the lens brightens the frame corners, so it's a
   dirt image (`tests/make_border_flare.py`) on the dirt input, Dirt Gain 0.12.
   The veil in 58 is now within about 10 % per ring.
+- Look v3 (pass 5): haze refitted with Haze Shape 0.85 and Haze Core Tint so
+  the veil is whiter near the light and bluer outward (radius 0.12, gain
+  0.0247); frame 58 per-shot haze is the shaped glow only; border flare ramp
+  refitted (now within ~8 % by frame-ellipse radius); oval override bluer with
+  its own blur. Veil rings within ~15 % in 47 and 58.
