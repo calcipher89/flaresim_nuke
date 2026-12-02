@@ -17,7 +17,7 @@ for line in open(db):
     e = json.loads(line)
     if 'error' in e or not e.get('lights'):
         continue
-    res.append((score(ref, e), check(ref, e)[0], e['file']))
+    res.append((score(ref, e), check(ref, e)[0] - 3 * len(check(ref, e)[3]), e['file']))
 by_score = sorted(res)[:n]
 by_pass = sorted(res, key=lambda r: (-r[1], r[0]))[:n // 2]
 seen = []

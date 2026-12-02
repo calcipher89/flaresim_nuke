@@ -37,9 +37,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import match_ref  # noqa: E402
 
-PROBE = os.path.join(HERE, '..', '..', 'build', 'flaresim_ghost_probe')
+PROBE = os.environ.get('FLARESIM_GHOST_PROBE',
+                       os.path.join(HERE, '..', '..', 'build', 'flaresim_ghost_probe'))
 BEND_MAX = 0.15     # curvature change, fraction of the original
-MAX_ATTACH_LEN = 4.0   # attachment length (front surface to lens) / focal length
+MAX_ATTACH_LEN = 2.5   # attachment length (front surface to lens) / focal length
+MAX_STOP_OPEN = 1.3    # the stop may open at most this much past the start file's
+PENALTY = 1000.0       # per plausibility problem: such a lens is never kept
 SA_PER_R = 0.65     # a curved surface's semi-aperture must stay under this x |R|
 
 
@@ -117,6 +120,41 @@ def focal(rows, vertical=True):
     return -1.0 / u if abs(u) > 1e-12 else 0.0
 
 
+def stop_index(rows):
+    return next((i for i, s in enumerate(rows) if s['r'] is None), -1)
+
+
+def stop_for(rows, N):
+    """Stop semi-aperture for f/N, judged like the probe's --light x,y,N:
+    vertical paraxial entrance pupil = f_vertical / N."""
+    i = stop_index(rows)
+    if i < 0:
+        return None
+    y, u, n = 1.0, 0.0, 1.0
+    for s in rows[:i]:
+        u = (n * u - y * curv(s, True) * (s['n'] - n)) / s['n']
+        n = s['n']
+        y += s['t'] * u
+    return abs(y) * focal(rows, True) / (2.0 * N)
+
+
+def a7_problems(rows, glass_rows=None, skip_sa=()):
+    """Plausibility (criterion A7) of a prescription.  Glass ranges are only
+    checked on glass_rows (the parts refine.py changes); the taking lens
+    keeps its own glasses, which may include fluorite-like ones."""
+    p = []
+    for i, s in enumerate(rows):
+        if glass_rows is not None and i not in glass_rows and s['n'] > 1.0001:
+            s = dict(s, n=1.5, v=60)
+        if s['t'] < 0:
+            p.append('surface %d: negative thickness' % i)
+        if s['n'] > 1.0001 and not (1.45 <= s['n'] <= 1.95 and 20 <= s['v'] <= 90):
+            p.append('surface %d: glass n %.3f Abbe %.0f outside 1.45-1.95 / 20-90' % (i, s['n'], s['v']))
+        if s['r'] and i not in skip_sa and s['sa'] >= 0.98 * abs(s['r']):
+            p.append('surface %d: semi-aperture %.1f >= radius %.1f' % (i, s['sa'], abs(s['r'])))
+    return p
+
+
 # ---------------------------------------------------------------------------
 # Parameterisation
 # ---------------------------------------------------------------------------
@@ -130,8 +168,9 @@ class Model:
             bend_1 ... bend_k] for the attachment (rows 0-3) and the bent
     taking-lens surfaces."""
 
-    def __init__(self, path, bends=()):
+    def __init__(self, path, bends=(), fnum=0.0):
         self.head, self.rows = parse(path)
+        self.fnum = fnum   # stop set to f/fnum (the widest reference stop)
         a = self.rows[:4]
         if not (a[0]['kind'] == 'cyl_y' and a[3]['kind'] == 'cyl_y'):
             raise ValueError('%s: first four surfaces are not a make_anamorphic attachment' % path)
@@ -139,9 +178,15 @@ class Model:
         self.base = self.rows[4:]
         self.f0 = focal(self.base, True)
         self.bends = list(bends)
+        # Converted prescriptions sometimes carry a diameter in semi_ap; don't
+        # blame the optimiser for surfaces that were like that at the start.
+        self.skip_sa = set(4 + i for i, r in enumerate(self.base)
+                           if r['r'] and r['sa'] >= 0.98 * abs(r['r']))
+        si = stop_index(self.base)
+        self.stop0 = self.base[si]['sa'] if si >= 0 else 0.0
         self.x0 = [0.0, a[0]['n'], 0.0, a[3]['t']] + [0.0] * len(self.bends)
         self.lo = [math.log(0.25), 1.46, math.log(0.6), 2.0] + [-BEND_MAX] * len(self.bends)
-        self.hi = [math.log(4.0), 1.95, math.log(2.0), 120.0] + [BEND_MAX] * len(self.bends)
+        self.hi = [math.log(4.0), 1.95, math.log(1.5), 120.0] + [BEND_MAX] * len(self.bends)
         self.step = [0.3, 0.08, 0.15, 10.0] + [0.04] * len(self.bends)
 
     def clip(self, x):
@@ -151,7 +196,9 @@ class Model:
         """(rows, problems) for parameters x."""
         a = [dict(s) for s in self.rows[:4]]
         n = x[1]
-        v = abbe_for(n)
+        n0, v0 = self.rows[0]['n'], self.rows[0]['v']
+        # At the start's index keep the start's Abbe number exactly.
+        v = min(90.0, max(20.0, v0 + abbe_for(n) - abbe_for(n0)))
         k0 = abs(self.rows[0]['r']) / (self.rows[0]['n'] - 1.0)   # |F1| of the start
         k = k0 * math.exp(x[0])
         a[0].update(r=-(n - 1) * k, n=n, v=v)
@@ -169,7 +216,8 @@ class Model:
             sag2 = r2
         else:
             sag2 = r2 - math.sqrt(r2 * r2 - sa2 * sa2)
-        a[2]['t'] = round(2.5 + sag2, 3)
+        # Keep the start's centre thickness unless the edge would go thin.
+        a[2]['t'] = max(self.rows[2]['t'], round(1.0 + sag2, 3))
         if sa2 > SA_PER_R * r2 or a[0]['sa'] > SA_PER_R * abs(a[0]['r']):
             problems.append('cylinder semi-aperture over %.2f x radius' % SA_PER_R)
         # Afocal gap (horizontal plane): exit angle is linear in the gap.
@@ -209,10 +257,14 @@ class Model:
                 problems.append('back focus behind the last surface')
             else:
                 base[-1]['t'] = bfd
-        for s in a + base:
-            if s['t'] < 0:
-                problems.append('negative thickness')
-                break
+        if self.fnum > 0:
+            i = stop_index(base)
+            sa = stop_for(base, self.fnum)
+            if sa:
+                if sa > MAX_STOP_OPEN * self.stop0 * (base[i]['sa'] / self.base[i]['sa']):
+                    problems.append('stop opened more than %gx past the start lens\'s' % MAX_STOP_OPEN)
+                base[i]['sa'] = sa
+        problems += a7_problems(a + base, glass_rows=range(4), skip_sa=self.skip_sa)
         return a + base, problems
 
 
@@ -231,13 +283,13 @@ def describe(model, x, coating, rows):
 # ---------------------------------------------------------------------------
 def probe(paths, ref, grid, coarse):
     cmd = [PROBE, '--fov', str(ref['fov']), '--aspect', str(ref['aspect']),
-           '--grid', str(grid), '--coarse', str(coarse), '--top', '40'] + \
+           '--grid', str(grid), '--coarse', str(coarse), '--top', '0'] + \
         match_ref.ref_lights(ref) + paths
     out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
     return [json.loads(l) for l in out.splitlines() if l.strip()]
 
 
-def evaluate(model, xs, coating, ref, tmp, grid=16, coarse=32):
+def evaluate(model, xs, coating, ref, tmp, grid=20, coarse=40):
     paths, built = [], []
     for i, x in enumerate(xs):
         rows, problems = model.build(x, coating)
@@ -251,7 +303,7 @@ def evaluate(model, xs, coating, ref, tmp, grid=16, coarse=32):
         if 'error' in e or not e.get('lights'):
             out.append((1e9, e))
             continue
-        out.append((match_ref.score(ref, e) + 50.0 * len(problems), e))
+        out.append((match_ref.score(ref, e) + PENALTY * len(problems), e))
     return out
 
 
@@ -307,17 +359,19 @@ def main(argv=None):
     a = ap.parse_args(argv)
     ref = match_ref.load_ref(a.measured, a.spec, a.lens_key)
     log = lambda s: print(s, file=sys.stderr, flush=True)
+    stops = sorted(set(f['fnum'] for f in ref['frames'] if f['fnum'] > 0))
+    fmin = stops[0] if stops else 0.0
 
     best = None
     for coating in [int(c) for c in a.coatings.split(',')]:
-        m = Model(a.start)
+        m = Model(a.start, fnum=fmin)
         log('coating %d: attachment only' % coating)
         s, x = optimise(m, ref, coating, a.gens, seed=a.seed, log=log)
         if a.bends != 'none':
             bends = (matched_surfaces(m, ref, coating, x) if a.bends == 'matched'
                      else [i for i, r in enumerate(m.base) if r['r']])
             if bends:
-                m2 = Model(a.start, bends)
+                m2 = Model(a.start, bends, fnum=fmin)
                 m2.x0 = x[:4] + [0.0] * len(bends)
                 log('coating %d: + bends on surfaces %s' % (coating, [b + 4 for b in bends]))
                 s2, x2 = optimise(m2, ref, coating, a.gens, seed=a.seed + 1, log=log)
@@ -341,22 +395,55 @@ def main(argv=None):
             r['t'] *= g
             r['sa'] *= g
         head['focal_length'] = '%g' % a.focal
+    f_out = float(head.get('focal_length', '0').split()[0] or 0)
     desc = describe(m, x, coating, rows)
     length = sum(r['t'] for r in rows[:4])
     desc += '; attachment %.0f mm long' % length
-    comment = ('%s, refined by tools/lens_match/refine.py\n'
-               'against %s (%s).  Not a real prescription: a plausible lens\n'
-               'whose stock FlareSim+ ghosts land where the reference\'s do.\n'
-               'Start: %s\n%s\nScore %.2f%s'
-               % (m.head.get('name', ''), a.lens_key, os.path.basename(a.measured),
-                  os.path.basename(a.start), desc, s,
-                  ('\nProblems: ' + '; '.join(problems)) if problems else ''))
-    head['name'] = head.get('name', 'lens') + ' (matched to %s)' % a.lens_key
-    write(a.output, head, rows, comment)
-    # Final check at full probe quality.
-    e = probe([a.output], ref, 32, 48)[0]
+    fv, fh = focal(rows[4:], True), focal(rows, False)
+    a7 = ('A7: vertical focal %.2f mm (file %g), horizontal %.2f (squeeze %.3f), '
+          'focused at infinity, %s' % (fv, f_out, fh, fv / fh if fh else 0,
+                                     'no problems' if not problems else '; '.join(problems)))
+    import re
+    name = re.sub(r'\b\d+(\.\d+)?mm\b', '%gmm' % f_out, head.get('name', 'lens')) if f_out else head.get('name', 'lens')
+    base_out = a.output[:-5] if a.output.endswith('.lens') else a.output
+    outputs = []
+    for N in (stops or [0]):
+        r2 = [dict(r) for r in rows]
+        if N:
+            si = 4 + stop_index(rows[4:])
+            r2[si]['sa'] = stop_for(rows[4:], N)
+        path = '%s_T%g.lens' % (base_out, N) if N else a.output
+        h2 = dict(head)
+        h2['name'] = '%s (matched to %s%s)' % (name, a.lens_key, ', T%g' % N if N else '')
+        comment = ('%s\nRefined by tools/lens_match/refine.py against %s (%s).\n'
+                   'Not a real prescription: a plausible lens whose stock FlareSim+ ghosts\n'
+                   'land where the reference\'s do.  Stop baked at f/%g (the node has no\n'
+                   'stop knob; use the file for the shot\'s stop).\n'
+                   'Start: %s\nRun: seed %d, gens %d, bends %s, coatings %s\n%s\n%s\nx = %s'
+                   % (h2['name'], a.lens_key, os.path.basename(a.measured), N,
+                      os.path.basename(a.start), a.seed, a.gens, a.bends, a.coatings,
+                      desc, a7, ', '.join('%.5g' % v for v in x)))
+        write(path, h2, r2, comment)
+        outputs.append(path)
+    # Final check: each frame against the file for its own stop, no f-number
+    # override (fnum 0 in the probe = the file's stop).
+    frames_by_stop = {}
+    for fi, f in enumerate(ref['frames']):
+        frames_by_stop.setdefault(f['fnum'], []).append(fi)
+    merged = {'lights': [None] * len(ref['frames'])}
+    for N, path in zip(stops or [0], outputs):
+        sub = dict(ref, frames=[dict(ref['frames'][fi], fnum=0) for fi in frames_by_stop.get(N, [])])
+        if not sub['frames']:
+            continue
+        e = probe([path], sub, 32, 48)[0]
+        for fi, L in zip(frames_by_stop[N], e['lights']):
+            merged['lights'][fi] = L
     print(desc)
-    print(match_ref.fmt_check(ref, e))
+    print(a7)
+    print('files: ' + ', '.join(os.path.basename(p) for p in outputs))
+    print(match_ref.fmt_check(ref, merged))
+    if problems:
+        sys.exit(1)
 
 
 if __name__ == '__main__':

@@ -39,9 +39,10 @@ SIZE_TOL = 1.25
 ASPECT_TOL = 1.20
 UNMATCHED = 25.0
 FAIL_COST = 4.0     # added to an observation outside tolerance
-SPURIOUS = 1.0      # per extra bright ghost pair
+SPURIOUS = 2.0      # per extra bright ghost pair, + log of how much brighter
 EXTRA_RATIO = 3.0
-MAX_EXTRAS = 6
+PROMINENCE = 10.0   # a matched ghost may be at most this much dimmer than the
+                    # frame's most visible one; extras brighter than this fail A4
 R_FLOOR = 0.0015
 MAX_SIZE = 0.25     # wider than this (RMS, frame widths) is a wash, not a ghost
 NEAR_LIGHT = 0.08   # ghosts this close to the light hide in its glare and starburst
@@ -69,6 +70,15 @@ def load_ref(measured_path, spec_path, lens_key):
                 'shape': use != 'position' and not g.get('touches_edge') and g.get('size') is not None,
                 'w': 0.5 if use == 'low' else 1.0,
             })
+    # Near-duplicate frames (light moved < 1.5% of width, same stop) share
+    # one observation's weight, so 47 and 48 don't count twice.
+    for obs in labels.values():
+        for o in obs:
+            L = frames[o['fi']]
+            dup = [p for p in obs if frames[p['fi']]['fnum'] == L['fnum'] and
+                   math.hypot(frames[p['fi']]['light'][0] - L['light'][0],
+                              frames[p['fi']]['light'][1] - L['light'][1]) < 0.015]
+            o['w'] /= len(dup)
     return {'lens': lens_key, 'fov': info['fov'], 'aspect': spec.get('aspect', 2.4),
             'frames': frames, 'labels': labels}
 
@@ -94,7 +104,10 @@ def frame_tables(entry):
     return tabs
 
 
-def _obs_cost(o, c):
+def _obs_cost(o, c, faint):
+    """Cost of observation o against candidate ghost c; faint = c is far
+    dimmer than the frame's most visible ghost, so it is not what the eye
+    sees there."""
     pos = math.hypot(o['pos'][0] - c['pos'][0], o['pos'][1] - c['pos'][1]) / POS_TOL
     t = pos * pos
     if o['shape']:
@@ -106,7 +119,9 @@ def _obs_cost(o, c):
         fail = pos > 1
     # A step for failing the acceptance check, so a lens that passes beats
     # one that is close everywhere but inside tolerance nowhere.
-    return min(t + (FAIL_COST if fail else 0.0), UNMATCHED)
+    if fail or faint:
+        t += FAIL_COST
+    return min(t, UNMATCHED)
 
 
 def _visible(c):
@@ -121,12 +136,23 @@ def _streak(c):
     return c['aspect'] > 4.0 and abs(c['pos'][1] - c['light'][1]) < 0.03
 
 
-def score(ref, entry, top=30, detail=False):
+def _seen(c):
+    """Could be pointed at on the plate as a ghost of its own."""
+    return _visible(c) and not _streak(c)
+
+
+def frame_peaks(tabs):
+    """Per frame, the vis of its most visible ghost."""
+    return [max([c['vis'] for c in t.values() if _seen(c)] or [0.0]) for t in tabs]
+
+
+def score(ref, entry, top=40, detail=False):
     """Lower is better.  Returns cost, or (cost, details) with detail=True."""
     tabs = frame_tables(entry)
     if len(tabs) != len(ref['frames']):
         raise ValueError('entry was probed at %d lights, reference has %d frames'
                          % (len(tabs), len(ref['frames'])))
+    peaks = frame_peaks(tabs)
     # Candidate pairs: the most visible ghosts of each frame, washes left out.
     cand = set()
     for t in tabs:
@@ -146,7 +172,11 @@ def score(ref, entry, top=30, detail=False):
             s = 0.0
             for o in obs:
                 c = tabs[o['fi']].get(k)
-                s += o['w'] * (_obs_cost(o, c) if c else UNMATCHED)
+                if c:
+                    faint = c['vis'] * PROMINENCE < peaks[o['fi']]
+                    s += o['w'] * _obs_cost(o, c, faint)
+                else:
+                    s += o['w'] * UNMATCHED
             row.append(s / wsum)
         rows.append(row)
     pad = max(0, len(labs) - len(cand))
@@ -154,33 +184,44 @@ def score(ref, entry, top=30, detail=False):
         r += [UNMATCHED] * pad
     a = assign(rows)
     total = sum(rows[i][j] for i, j in enumerate(a))
-    matched = {labs[i]: (cand[j] if j < len(cand) else None) for i, j in enumerate(a)}
+    # A label whose best partner costs UNMATCHED has no partner.
+    matched = {labs[i]: (cand[j] if j < len(cand) and rows[i][j] < UNMATCHED else None)
+               for i, j in enumerate(a)}
 
-    # Extra ghosts: clearly brighter (EXTRA_RATIO x vis) than the dimmest
-    # matched ghost of a frame, and outside the light's glare.  Counted once
-    # per pair, capped: the reference may hold small ghosts nobody labelled.
+    # Extra ghosts: a ghost the reference doesn't show that is clearly
+    # brighter (EXTRA_RATIO x vis) than the dimmest matched ghost of a frame,
+    # outside the light's glare and not part of the streak.  One per pair,
+    # its worst frame; cost grows with the log of the ratio, uncapped.
     used = set(k for k in matched.values() if k)
     extras = {}
     for fi, t in enumerate(tabs):
         mv = [t[k]['vis'] for lab, k in matched.items()
-              if k in t and any(o['fi'] == fi for o in ref['labels'][lab])]
+              if k and k in t and any(o['fi'] == fi for o in ref['labels'][lab])]
         if not mv:
             continue
         vmin = min(mv)
         for k, c in t.items():
             r = c['vis'] / vmin
-            if k not in used and _visible(c) and not _streak(c) and r > EXTRA_RATIO and r > extras.get(k, (0, 0))[1]:
+            if k not in used and _seen(c) and r > EXTRA_RATIO and r > extras.get(k, (0, 0))[1]:
                 extras[k] = (fi, r)
     extras = [(fi, k, r) for k, (fi, r) in extras.items()]
-    total += SPURIOUS * min(len(extras), MAX_EXTRAS)
+    total += sum(SPURIOUS * (1.0 + math.log(r / EXTRA_RATIO)) for _fi, _k, r in extras)
     if not detail:
         return total
-    return total, {'matched': matched, 'extras': extras, 'tabs': tabs}
+    return total, {'matched': matched, 'extras': extras, 'tabs': tabs, 'peaks': peaks}
 
 
 def check(ref, entry):
-    """Revised A4/A5.  Returns (n_pass, n_obs, rows) with one row per
-    observation: (label, frame, pair, pos_err, size_ratio, aspect_ratio, ok)."""
+    """Revised A4/A5.  Returns (n_pass, n_obs, rows, bad_extras).
+
+    One row per observation: (label, frame, pair, pos_err, size_ratio,
+    aspect_ratio, rel_vis, ok), where rel_vis = the pair's vis / the frame's
+    most visible ghost.  An observation passes when it is within 3% of
+    frame width, size within 25% and aspect within 20% (where shape is
+    usable), and the pair is no more than PROMINENCE x dimmer than the
+    frame's most visible ghost.  bad_extras: unmatched ghosts more than
+    PROMINENCE x brighter than a matched one; the lens passes A4 only with
+    every observation passing and no bad extras."""
     _cost, det = score(ref, entry, detail=True)
     rows, n_ok, n = [], 0, 0
     for lab, obs in sorted(ref['labels'].items()):
@@ -190,35 +231,55 @@ def check(ref, entry):
             c = det['tabs'][o['fi']].get(k) if k else None
             on = ref['frames'][o['fi']]['on']
             if not c:
-                rows.append((lab, on, k, None, None, None, False))
+                rows.append((lab, on, k, None, None, None, None, False))
                 continue
             pe = math.hypot(o['pos'][0] - c['pos'][0], o['pos'][1] - c['pos'][1])
             sr = c['size'] / o['size'] if o['shape'] else None
             ar = c['aspect'] / o['aspect'] if o['shape'] else None
+            pk = det['peaks'][o['fi']]
+            rv = c['vis'] / pk if pk > 0 else 1.0
             ok = pe <= POS_TOL and (sr is None or 1 / SIZE_TOL <= sr <= SIZE_TOL) and \
-                (ar is None or 1 / ASPECT_TOL <= ar <= ASPECT_TOL)
+                (ar is None or 1 / ASPECT_TOL <= ar <= ASPECT_TOL) and rv * PROMINENCE >= 1.0
             n_ok += ok
-            rows.append((lab, on, k, pe, sr, ar, ok))
-    return n_ok, n, rows
+            rows.append((lab, on, k, pe, sr, ar, rv, ok))
+    bad = [e for e in (det['extras'] if det else []) if e[2] > PROMINENCE]
+    return n_ok, n, rows, bad
+
+
+def passes(ref, entry):
+    n_ok, n, _rows, bad = check(ref, entry)
+    return n_ok == n and not bad
 
 
 def fmt_check(ref, entry):
-    n_ok, n, rows = check(ref, entry)
+    n_ok, n, rows, bad = check(ref, entry)
     _c, det = score(ref, entry, detail=True)
-    out = ['%d/%d observations pass' % (n_ok, n)]
-    for lab, on, k, pe, sr, ar, ok in rows:
+    out = ['%d/%d observations pass, %d bright extra ghosts -> %s'
+           % (n_ok, n, len(bad), 'PASS' if (n_ok == n and not bad) else 'FAIL')]
+    for lab, on, k, pe, sr, ar, rv, ok in rows:
         pair = '%d-%d' % k if k else '-'
         if pe is None:
             out.append('  %s frame %d  %-6s  no ghost' % (lab, on, pair))
             continue
-        out.append('  %s frame %d  %-6s  pos %.1f%%  size %s  aspect %s  %s' % (
+        out.append('  %s frame %d  %-6s  pos %.1f%%  size %s  aspect %s  vis 1/%-5.0f %s' % (
             lab, on, pair, 100 * pe,
             '%.2fx' % sr if sr else '  -  ', '%.2fx' % ar if ar else '  -  ',
-            'PASS' if ok else 'fail'))
+            1.0 / max(rv, 1e-9), 'PASS' if ok else 'fail'))
     if det and det['extras']:
-        ex = sorted(det['extras'], key=lambda e: -e[2])[:6]
-        out.append('  extra bright ghosts: ' + ', '.join(
-            'frame %d %d-%d (%.1fx)' % (ref['frames'][fi]['on'], k[0], k[1], r) for fi, k, r in ex))
+        ex = sorted(det['extras'], key=lambda e: -e[2])[:8]
+        out.append('  extra ghosts (x brighter than the dimmest match): ' + ', '.join(
+            'frame %d %d-%d %.0fx' % (ref['frames'][fi]['on'], k[0], k[1], r) for fi, k, r in ex))
+    if det:
+        near = []
+        for fi, t in enumerate(det['tabs']):
+            pk = det['peaks'][fi]
+            for k, c in t.items():
+                if c['size'] < MAX_SIZE and not _visible(c) and pk > 0 and c['vis'] > pk:
+                    near.append((c['vis'] / pk, ref['frames'][fi]['on'], k))
+        if near:
+            near.sort(reverse=True)
+            out.append('  hidden in the light\'s glare (x the brightest counted ghost): ' + ', '.join(
+                'frame %d %d-%d %.0fx' % (on, k[0], k[1], r) for r, on, k in near[:5]))
     return '\n'.join(out)
 
 
@@ -243,5 +304,5 @@ if __name__ == '__main__':
         res.append((score(ref, e), e))
     res.sort(key=lambda r: r[0])
     for s, e in res[:a.n]:
-        n_ok, n, _ = check(ref, e)
-        print('%7.2f  %d/%d  %s' % (s, n_ok, n, e['file']))
+        n_ok, n, _rows, bad = check(ref, e)
+        print('%7.2f  %d/%d  extras %d  %s' % (s, n_ok, n, len(bad), e['file']))

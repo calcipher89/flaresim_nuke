@@ -27,11 +27,13 @@
 //   light x,y are frame positions in frame widths from the centre (+y up),
 //   e.g. --light 0.25,0.12 --light -0.3,0.08
 //   --fov 0 uses each lens's natural field on a Super 35 width (24.89 mm).
+//   --top K keeps the K most visible ghosts per light (0 = all).
 //   --coarse N: grid of the pass that finds the pupil patch (48; 24 is
 //   about 3x faster and fine for a library search).
 //   --light x,y,N also sets the stop to f/N for that light: the stop
 //   surface's semi-aperture is scaled so the vertical (unsqueezed) paraxial
-//   entrance pupil is f_vertical / N wide.  Each light's JSON carries "fnum".
+//   entrance pupil is f_vertical / N wide, but never opened past the file's
+//   own stop.  Each light's JSON carries the f-number actually used ("fnum").
 // ============================================================================
 
 #include "ghost.h"
@@ -87,7 +89,7 @@ std::string json_escape(const std::string& s)
 // plane (the base lens's plane for a front anamorphic).  Paraxial: trace a
 // ray parallel to the axis at height 1 to the stop; the entrance pupil
 // radius is stop_sa / h.  Returns false if the lens has no stop.
-bool set_fnumber(LensSystem& lens, float N)
+bool set_fnumber(LensSystem& lens, float N, float* achieved = nullptr)
 {
     int stop = -1;
     for (int i = 0; i < lens.num_surfaces(); ++i)
@@ -107,7 +109,13 @@ bool set_fnumber(LensSystem& lens, float N)
     }
     const float fv = std::fabs(lens.paraxial_focal(false));
     if (!(std::fabs(y) > 1e-6) || !(fv > 0)) return false;
-    lens.surfaces[stop].semi_aperture = (float)std::fabs(y) * fv / (2.0f * N);
+    // Never open the stop past the file's own (its maximum aperture): the
+    // lens would be a different, faster design.  *achieved reports the
+    // f-number actually used.
+    const float want = (float)std::fabs(y) * fv / (2.0f * N);
+    const float have = lens.surfaces[stop].semi_aperture;
+    lens.surfaces[stop].semi_aperture = std::min(want, have);
+    if (achieved) *achieved = N * want / lens.surfaces[stop].semi_aperture;
     return true;
 }
 
@@ -232,8 +240,8 @@ int main(int argc, char** argv)
     if (lights.empty()) lights = { { 0.25f, 0.12f, 0.0f }, { -0.30f, 0.08f, 0.0f } };
     if (files.empty())
     {
-        fprintf(stderr, "usage: %s [--fov DEG] [--aspect W/H] [--grid N] [--top K] "
-                        "[--light x,y]... [--list FILE] lens.lens...\n", argv[0]);
+        fprintf(stderr, "usage: %s [--fov DEG] [--aspect W/H] [--grid N] [--coarse N] [--top K (0 = all)] "
+                        "[--light x,y[,fnum]]... [--list FILE] lens.lens...\n", argv[0]);
         return 2;
     }
 
@@ -262,7 +270,7 @@ int main(int argc, char** argv)
             std::vector<float> boosts;
             filter_ghost_pairs(lens, shw, shh, cfg, pairs, boosts);
             // Lenses re-stopped for lights that ask for an f-number.
-            float cur_fnum = 0.0f;
+            float cur_fnum = 0.0f, got_fnum = 0.0f;
             LensSystem stopped;
             std::vector<GhostPair> spairs;
             std::vector<float> sboosts;
@@ -289,7 +297,7 @@ int main(int argc, char** argv)
                     if (N != cur_fnum)
                     {
                         stopped = lens;
-                        if (set_fnumber(stopped, N))
+                        if (set_fnumber(stopped, N, &got_fnum))
                         {
                             spairs.clear(); sboosts.clear();
                             filter_ghost_pairs(stopped, shw, shh, cfg, spairs, sboosts);
@@ -309,9 +317,9 @@ int main(int argc, char** argv)
                     if (measure(L, P[pi], B[pi], dir, grid, shw, shh, aspect, gf)) g.push_back(gf);
                 }
                 std::sort(g.begin(), g.end(), [](const GhostFeat& p, const GhostFeat& q) { return p.vis > q.vis; });
-                if ((int)g.size() > top) g.resize(top);
+                if (top > 0 && (int)g.size() > top) g.resize(top);
                 snprintf(buf, sizeof buf, "%s{\"lx\":%.4f,\"ly\":%.4f,\"fnum\":%.3g,\"ghosts\":[",
-                         li ? "," : "", lights[li].x, lights[li].y, use_stopped ? N : 0.0f);
+                         li ? "," : "", lights[li].x, lights[li].y, use_stopped ? got_fnum : 0.0f);
                 s += buf;
                 for (size_t k = 0; k < g.size(); ++k)
                 {
