@@ -1,6 +1,6 @@
 {
   "flaresim_look_version": 1,
-  "name": "Hawk APL 50 lens-match look v6b",
+  "name": "Hawk APL 50 lens-match look v7",
   "description": "Starter look for the Fujinon-based lens matched to the Hawk APL 50 reference (lens_match stage 5). Global knobs only: blue-lavender haze, soft blue-white starburst with broad 45/225 ray wedges, horizontal streak from the 0-1 ghost, oval tint. Flare Gain, Haze Gain and spike strength (Starburst/Rays Gain) are per shot (the reference light varies ~4x between takes).",
   "lens": "",
   "knobs": {
@@ -34,14 +34,14 @@
       1.35
     ],
     "starburst_softness": 0.02,
-    "rays_gain": 3.0,
+    "rays_gain": 3.6,
     "rays_count": 2,
     "rays_seed": 1920692,
     "rays_angle": -95.376,
     "rays_spread": 360.0,
-    "rays_length": 0.06,
+    "rays_length": 0.045,
     "rays_width": 4.5,
-    "ghost_overrides": "8-16 color=0.33,0.93,2.19 blur=0.008; 0-1 streak=5.2,0.1875,0.001,16 streak_color=0.7,0.95,1.35; 2-3 off",
+    "ghost_overrides": "8-16 color=0.33,0.93,2.19 blur=0.008; 0-1 streak=5.7,0.1875,0.001,16 streak_color=0.78,0.95,1.13; 2-3 off",
     "starburst_tint": [
       1.2,
       1.0,
@@ -74,17 +74,18 @@
       "dirt_gain": 0.18,
       "_dirt_image": "border_flare_v3_1920x800.exr",
       "flare_gain": 1.2,
-      "starburst_gain": 38.0,
-      "rays_gain": 4.0,
-      "starburst_softness": 0.05,
+      "starburst_gain": 32.0,
+      "rays_gain": 3.0,
+      "starburst_softness": 0.06,
       "starburst_tint": [
         1.0,
         1.0,
         1.0
       ],
       "rays_count": 16,
-      "rays_length": 0.07,
-      "rays_width": 2.5
+      "rays_length": 0.1,
+      "rays_width": 4.0,
+      "ghost_overrides": "8-16 color=0.33,0.93,2.19 blur=0.008; 0-1 streak=11,0.11,0.002,16 streak_color=0.9,1,1.1 offset=-250,0; 2-3 off"
     }
   }
 }

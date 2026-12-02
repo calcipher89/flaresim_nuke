@@ -149,3 +149,10 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   (`make_border_flare.py --flip`) so it peaks bottom-right. Fresh review:
   ~7.5/10. Open: frame 58 core edge too hard and its star too regular, streak
   thinner and less blue than the reference, 225 wedge fades slower.
+- Look v7 (pass 10): frame 47 streak back to the reference colour (within
+  ~5 % in level, width and colour); frame 58 gets its own `ghost_overrides`
+  per shot: a thick streak shifted left (`0-1 streak=11,0.11,0.002,16
+  offset=-250,0`) like the reference's bright left bar, plus a softer core
+  (starburst softness 0.06) and wider spikes. Fresh review ~7.8/10. Open: the
+  frame 58 core still shows regular petal lobes, the 225 wedge fades slower
+  than the reference, and two lumps sit on the streak in frames 45/70.
