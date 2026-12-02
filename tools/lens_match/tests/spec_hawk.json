@@ -54,7 +54,8 @@
      170,
      75
     ]
-   }
+   },
+   "stop": 2.8
   },
   {
    "on": 48,
@@ -82,7 +83,8 @@
      169,
      79
     ]
-   }
+   },
+   "stop": 2.8
   },
   {
    "on": 58,
@@ -116,7 +118,8 @@
      162,
      71
     ]
-   }
+   },
+   "stop": 4
   },
   {
    "on": 45,
@@ -146,7 +149,8 @@
      164,
      91
     ]
-   }
+   },
+   "stop": 2.2
   },
   {
    "on": 70,
@@ -176,7 +180,8 @@
      163,
      87
     ]
-   }
+   },
+   "stop": 4
   },
   {
    "on": 98,
@@ -209,7 +214,8 @@
    "use": {
     "U": "position"
    },
-   "shape": {}
+   "shape": {},
+   "stop": 2.2
   },
   {
    "on": 104,
@@ -232,7 +238,8 @@
     ]
    },
    "lens": "V-Lite 35",
-   "shape": {}
+   "shape": {},
+   "stop": 2.2
   },
   {
    "on": 106,
@@ -252,8 +259,10 @@
    "use": {
     "B": "low"
    },
-   "shape": {}
+   "shape": {},
+   "stop": 2.8
   }
  ],
- "notes": "use: full (default) | low (no light-off frame or contaminated: low weight) | position (shape not usable); shape oval = rim fit; ellipse = artist's [cx, cy, semi_x, semi_y] in pixels, overrides the fit"
+ "notes": "use: full (default) | low (no light-off frame or contaminated: low weight) | position (shape not usable); shape oval = rim fit; ellipse = artist's [cx, cy, semi_x, semi_y] in pixels, overrides the fit; stop = T-stop from the slate (used as f-number); aspect = picture width/height",
+ "aspect": 2.4
 }

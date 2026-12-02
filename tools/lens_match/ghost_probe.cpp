@@ -23,10 +23,15 @@
 //
 // Usage:
 //   flaresim_ghost_probe [--fov DEG] [--aspect W/H] [--grid N] [--top K]
-//                        [--light x,y]... lens1.lens [lens2.lens ...]
+//                        [--coarse N] [--light x,y[,fnum]]... lens1.lens [lens2.lens ...]
 //   light x,y are frame positions in frame widths from the centre (+y up),
 //   e.g. --light 0.25,0.12 --light -0.3,0.08
 //   --fov 0 uses each lens's natural field on a Super 35 width (24.89 mm).
+//   --coarse N: grid of the pass that finds the pupil patch (48; 24 is
+//   about 3x faster and fine for a library search).
+//   --light x,y,N also sets the stop to f/N for that light: the stop
+//   surface's semi-aperture is scaled so the vertical (unsqueezed) paraxial
+//   entrance pupil is f_vertical / N wide.  Each light's JSON carries "fnum".
 // ============================================================================
 
 #include "ghost.h"
@@ -44,7 +49,9 @@
 
 namespace {
 
-struct Light { float x, y; };
+int g_coarse = 48;   // --coarse: pupil search grid
+
+struct Light { float x, y, fnum; };   // fnum 0 = the lens file's own stop
 
 struct GhostFeat
 {
@@ -76,6 +83,34 @@ std::string json_escape(const std::string& s)
 // adaptively: a coarse grid finds the patch, then a fine grid fills it.
 // Energy = sum(weight * cell area) / pi (unit-disc pupil), which is what
 // the engine's sum(weight) / n_inside converges to.
+// Scale the aperture stop so the lens works at f/N, judged in the vertical
+// plane (the base lens's plane for a front anamorphic).  Paraxial: trace a
+// ray parallel to the axis at height 1 to the stop; the entrance pupil
+// radius is stop_sa / h.  Returns false if the lens has no stop.
+bool set_fnumber(LensSystem& lens, float N)
+{
+    int stop = -1;
+    for (int i = 0; i < lens.num_surfaces(); ++i)
+        if (lens.surfaces[i].is_stop) { stop = i; break; }
+    if (stop < 0 || N <= 0) return false;
+    double y = 1.0, u = 0.0, n = 1.0;
+    for (int i = 0; i < stop; ++i)
+    {
+        const Surface& s = lens.surfaces[i];
+        double r = s.radius;
+        if (s.surface_type == SURF_CYLINDER_Y) r = 0.0;
+        else if (s.surface_type == SURF_TORIC) r = s.radius_y;
+        const double c = (r != 0.0) ? 1.0 / r : 0.0;
+        u = (n * u - y * c * (s.ior - n)) / s.ior;
+        n = s.ior;
+        y += s.thickness * u;
+    }
+    const float fv = std::fabs(lens.paraxial_focal(false));
+    if (!(std::fabs(y) > 1e-6) || !(fv > 0)) return false;
+    lens.surfaces[stop].semi_aperture = (float)std::fabs(y) * fv / (2.0f * N);
+    return true;
+}
+
 bool measure(const LensSystem& lens, const GhostPair& p, float boost,
              const Vec3f& dir, int n, float shw, float shh, float aspect, GhostFeat& out)
 {
@@ -100,7 +135,7 @@ bool measure(const LensSystem& lens, const GhostPair& p, float boost,
     };
 
     // Coarse pass (green): bounding box of the pupil patch that gets through.
-    const int C = 48;
+    const int C = g_coarse;
     float u0 = 2, u1 = -2, v0 = 2, v1 = -2;
     int hits = 0;
     for (int j = 0; j < C; ++j)
@@ -174,10 +209,11 @@ int main(int argc, char** argv)
         else if (a == "--aspect" && i + 1 < argc) aspect = (float)atof(argv[++i]);
         else if (a == "--grid" && i + 1 < argc) grid = atoi(argv[++i]);
         else if (a == "--top" && i + 1 < argc) top = atoi(argv[++i]);
+        else if (a == "--coarse" && i + 1 < argc) g_coarse = std::max(8, atoi(argv[++i]));
         else if (a == "--light" && i + 1 < argc)
         {
             Light l{};
-            if (sscanf(argv[++i], "%f,%f", &l.x, &l.y) == 2) lights.push_back(l);
+            if (sscanf(argv[++i], "%f,%f,%f", &l.x, &l.y, &l.fnum) >= 2) lights.push_back(l);
         }
         else if (a == "--list" && i + 1 < argc)
         {
@@ -193,7 +229,7 @@ int main(int argc, char** argv)
         }
         else files.push_back(a);
     }
-    if (lights.empty()) lights = { { 0.25f, 0.12f }, { -0.30f, 0.08f } };
+    if (lights.empty()) lights = { { 0.25f, 0.12f, 0.0f }, { -0.30f, 0.08f, 0.0f } };
     if (files.empty())
     {
         fprintf(stderr, "usage: %s [--fov DEG] [--aspect W/H] [--grid N] [--top K] "
@@ -225,6 +261,11 @@ int main(int argc, char** argv)
             std::vector<GhostPair> pairs;
             std::vector<float> boosts;
             filter_ghost_pairs(lens, shw, shh, cfg, pairs, boosts);
+            // Lenses re-stopped for lights that ask for an f-number.
+            float cur_fnum = 0.0f;
+            LensSystem stopped;
+            std::vector<GhostPair> spairs;
+            std::vector<float> sboosts;
 
             std::string s = "{\"file\":\"" + json_escape(files[fi]) + "\",\"name\":\"" +
                             json_escape(lens.name) + "\",\"f\":" + std::to_string(lens.focal_length) +
@@ -241,16 +282,36 @@ int main(int argc, char** argv)
                 const float bx = std::tan(ax), by = std::tan(ay);
                 const float inv = 1.0f / std::sqrt(bx * bx + by * by + 1.0f);
                 const Vec3f dir(bx * inv, by * inv, inv);
+                const float N = lights[li].fnum;
+                bool use_stopped = false;
+                if (N > 0.0f)
+                {
+                    if (N != cur_fnum)
+                    {
+                        stopped = lens;
+                        if (set_fnumber(stopped, N))
+                        {
+                            spairs.clear(); sboosts.clear();
+                            filter_ghost_pairs(stopped, shw, shh, cfg, spairs, sboosts);
+                            cur_fnum = N;
+                        }
+                        else cur_fnum = -1.0f;
+                    }
+                    use_stopped = cur_fnum > 0.0f;
+                }
+                const LensSystem& L = use_stopped ? stopped : lens;
+                const std::vector<GhostPair>& P = use_stopped ? spairs : pairs;
+                const std::vector<float>& B = use_stopped ? sboosts : boosts;
                 std::vector<GhostFeat> g;
-                for (size_t pi = 0; pi < pairs.size(); ++pi)
+                for (size_t pi = 0; pi < P.size(); ++pi)
                 {
                     GhostFeat gf;
-                    if (measure(lens, pairs[pi], boosts[pi], dir, grid, shw, shh, aspect, gf)) g.push_back(gf);
+                    if (measure(L, P[pi], B[pi], dir, grid, shw, shh, aspect, gf)) g.push_back(gf);
                 }
                 std::sort(g.begin(), g.end(), [](const GhostFeat& p, const GhostFeat& q) { return p.vis > q.vis; });
                 if ((int)g.size() > top) g.resize(top);
-                snprintf(buf, sizeof buf, "%s{\"lx\":%.4f,\"ly\":%.4f,\"ghosts\":[", li ? "," : "",
-                         lights[li].x, lights[li].y);
+                snprintf(buf, sizeof buf, "%s{\"lx\":%.4f,\"ly\":%.4f,\"fnum\":%.3g,\"ghosts\":[",
+                         li ? "," : "", lights[li].x, lights[li].y, use_stopped ? N : 0.0f);
                 s += buf;
                 for (size_t k = 0; k < g.size(); ++k)
                 {
