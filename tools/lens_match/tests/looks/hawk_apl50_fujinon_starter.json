@@ -1,0 +1,56 @@
+{
+  "flaresim_look_version": 1,
+  "name": "Hawk APL 50 lens-match starter",
+  "description": "Starter look for the Fujinon-based lens matched to the Hawk APL 50 reference (lens_match stage 5). Global knobs only: blue-lavender haze, blue-white starburst, horizontal streak from two rays, oval tint. Flare Gain and Haze Gain are per shot (the reference light varies ~4x between takes).",
+  "lens": "",
+  "knobs": {
+    "flare_gain": 0.8,
+    "aperture_blades": 6,
+    "aperture_rotation": 15,
+    "spectral_samples": 3,
+    "spectral_jitter": true,
+    "ghost_blur": 0.0012,
+    "ghost_blur_passes": 3,
+    "haze_enable": true,
+    "haze_gain": 0.0232,
+    "haze_radius": 0.08,
+    "starburst_enable": true,
+    "starburst_gain": 31.5,
+    "starburst_scale": 0.3,
+    "haze_shape": 0.999,
+    "haze_tint": [
+      0.557,
+      1.026,
+      1.739
+    ],
+    "haze_aspect": 1.5,
+    "starburst_reach": 0.5,
+    "res_independent": true,
+    "res_ref_width": 1920.0,
+    "starburst_fringe": 0.2,
+    "haze_core_tint": [
+      1.379,
+      1.385,
+      1.178
+    ],
+    "starburst_softness": 0.02,
+    "rays_gain": 5.7,
+    "rays_count": 2,
+    "rays_seed": 2386579,
+    "rays_angle": 49.627,
+    "rays_spread": 360.0,
+    "rays_length": 0.12,
+    "rays_width": 0.3,
+    "ghost_overrides": "8-16 color=0.88,0.99,1.46",
+    "starburst_tint": [
+      0.85,
+      0.97,
+      1.25
+    ],
+    "rays_tint": [
+      0.86,
+      1.0,
+      1.2
+    ]
+  }
+}

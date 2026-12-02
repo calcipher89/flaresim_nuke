@@ -105,3 +105,17 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
 - V-Lite 35: not reached; the reference measurements look inconsistent.
 - A score that ignores brightness entirely matches big ghosts to faint ones;
   the matched ghost must be among the frame's most visible.
+
+## Stage 4-5 findings (2026-12-02)
+
+- In Nuke the oval lands inside the reference ellipses for both APL 50 lenses
+  (`tests/render_s4_hawk.py`). The 45/4-based one gives the smoother oval.
+- A starter look for it, global knobs only (`tests/looks/hawk_apl50_fujinon_starter.json`,
+  rendered with `tests/render_s5_look.py`): tight blue-lavender haze (radius 0.08),
+  blue-white starburst, a horizontal streak from two seeded rays
+  (rays_seed 2386579, rays_angle 49.627 puts them at 0 and 180 degrees), and a
+  colour-only tint on ghost 8-16. Fitted per layer against the on/off pair 47/50:
+  veil within about 10-40 % per ring, streak within about 30 % out to 350 px.
+- The uncoated attachment is needed: coated, its streak is about 25x too faint.
+- Haze and Flare Gain are per shot: the reference light varies ~4x between
+  takes, and frame 58 carries a wide veil (radius ~0.7) the other takes don't.
