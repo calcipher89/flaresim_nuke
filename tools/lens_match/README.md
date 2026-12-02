@@ -156,3 +156,9 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   (starburst softness 0.06) and wider spikes. Fresh review ~7.8/10. Open: the
   frame 58 core still shows regular petal lobes, the 225 wedge fades slower
   than the reference, and two lumps sit on the streak in frames 45/70.
+- Look v8 (pass 11): the reference's spikes are many fine rays, bunched at
+  45/225 degrees, so the rays are now 40 thin rays (width 1.2) from a seed
+  that bunches them there (rays_seed 15367, rays_angle 39; found by scoring
+  value-weighted ray counts in opposite 16-degree windows). Fine angular
+  detail at 90-140 px from the light now matches frame 47 (rms 0.031 vs ref
+  0.032); frame 58 (per shot, rays gain 2) is about 1.5x the reference.
