@@ -39,6 +39,7 @@ import match_ref  # noqa: E402
 
 PROBE = os.path.join(HERE, '..', '..', 'build', 'flaresim_ghost_probe')
 BEND_MAX = 0.15     # curvature change, fraction of the original
+MAX_ATTACH_LEN = 4.0   # attachment length (front surface to lens) / focal length
 SA_PER_R = 0.65     # a curved surface's semi-aperture must stay under this x |R|
 
 
@@ -182,6 +183,8 @@ class Model:
             problems.append('no room for the attachment gap')
             gap = 1.0
         a[1]['t'] = gap
+        if sum(s['t'] for s in a) > MAX_ATTACH_LEN * self.f0:
+            problems.append('attachment longer than %g x the focal length' % MAX_ATTACH_LEN)
 
         base = [dict(s) for s in self.base]
         for bi, b in zip(self.bends, x[4:]):
@@ -298,6 +301,9 @@ def main(argv=None):
     ap.add_argument('--gens', type=int, default=50)
     ap.add_argument('--coatings', default='0,1')
     ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--focal', type=float, default=0,
+                    help='scale the result to this focal length (mm); the flare at a '
+                         'given field of view does not change')
     a = ap.parse_args(argv)
     ref = match_ref.load_ref(a.measured, a.spec, a.lens_key)
     log = lambda s: print(s, file=sys.stderr, flush=True)
@@ -323,7 +329,21 @@ def main(argv=None):
 
     s, m, x, coating = best
     rows, problems = m.build(x, coating)
+    head = dict(m.head)
+    f_file = float(head.get('focal_length', '0').split()[0] or 0)
+    if a.focal > 0 and f_file > 0:
+        g = a.focal / f_file
+        for r in rows:
+            if r['r']:
+                r['r'] *= g
+            if r['ry']:
+                r['ry'] *= g
+            r['t'] *= g
+            r['sa'] *= g
+        head['focal_length'] = '%g' % a.focal
     desc = describe(m, x, coating, rows)
+    length = sum(r['t'] for r in rows[:4])
+    desc += '; attachment %.0f mm long' % length
     comment = ('%s, refined by tools/lens_match/refine.py\n'
                'against %s (%s).  Not a real prescription: a plausible lens\n'
                'whose stock FlareSim+ ghosts land where the reference\'s do.\n'
@@ -331,7 +351,6 @@ def main(argv=None):
                % (m.head.get('name', ''), a.lens_key, os.path.basename(a.measured),
                   os.path.basename(a.start), desc, s,
                   ('\nProblems: ' + '; '.join(problems)) if problems else ''))
-    head = dict(m.head)
     head['name'] = head.get('name', 'lens') + ' (matched to %s)' % a.lens_key
     write(a.output, head, rows, comment)
     # Final check at full probe quality.

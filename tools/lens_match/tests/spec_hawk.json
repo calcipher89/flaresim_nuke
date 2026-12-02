@@ -24,7 +24,11 @@
     98,
     104,
     106
-   ]
+   ],
+   "exclude": [
+    "E"
+   ],
+   "exclude_why": "E sits at the left frame edge on the streak's row in 98 and 104 and does not move with the light, so it is not a ghost centre (likely the bright end of the anamorphic streak, or a ghost mostly outside the frame). The probe's centroid model can't represent it."
   }
  },
  "frames": [

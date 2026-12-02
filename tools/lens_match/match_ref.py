@@ -38,6 +38,7 @@ POS_TOL = 0.03
 SIZE_TOL = 1.25
 ASPECT_TOL = 1.20
 UNMATCHED = 25.0
+FAIL_COST = 4.0     # added to an observation outside tolerance
 SPURIOUS = 1.0      # per extra bright ghost pair
 EXTRA_RATIO = 3.0
 MAX_EXTRAS = 6
@@ -59,6 +60,8 @@ def load_ref(measured_path, spec_path, lens_key):
         fi = len(frames)
         frames.append({'on': on, 'light': m['light'], 'fnum': fs.get('stop', 0)})
         for lab, g in m['ghosts'].items():
+            if lab in info.get('exclude', ()):
+                continue
             use = g.get('use', 'full')
             labels.setdefault(lab, []).append({
                 'fi': fi, 'pos': g['pos'],
@@ -98,7 +101,12 @@ def _obs_cost(o, c):
         sz = math.log(c['size'] / o['size']) / math.log(SIZE_TOL)
         asp = math.log(c['aspect'] / o['aspect']) / math.log(ASPECT_TOL)
         t += sz * sz + 0.5 * asp * asp
-    return min(t, UNMATCHED)
+        fail = pos > 1 or abs(sz) > 1 or abs(asp) > 1
+    else:
+        fail = pos > 1
+    # A step for failing the acceptance check, so a lens that passes beats
+    # one that is close everywhere but inside tolerance nowhere.
+    return min(t + (FAIL_COST if fail else 0.0), UNMATCHED)
 
 
 def _visible(c):
