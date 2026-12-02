@@ -131,3 +131,9 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   0.0247); frame 58 per-shot haze is the shaped glow only; border flare ramp
   refitted (now within ~8 % by frame-ellipse radius); oval override bluer with
   its own blur. Veil rings within ~15 % in 47 and 58.
+- Look v4 (pass 7): the streak now comes from the lens's own on-light ghost
+  (`0-1 streak=5.2,0.1875,0.001,16`: flat bar, hard end at ~400 px, within
+  ~10 % of the frame-47 reference), the full-width line ghost 2-3 is off, and
+  the rays (6, seed 1396273, angle 139.27) draw the dominant 45/225 degree
+  spike pair plus four faint uneven spikes; starburst gain down to 5. Haze
+  core tint warmer (core R/G 0.85 vs ref 0.93).
