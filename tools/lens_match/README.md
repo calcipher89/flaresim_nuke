@@ -36,6 +36,18 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   `check_match()` is the pass/fail check: every reference ghost must be within
   3% of frame width at every light, with size within 25% and aspect within 20%.
 
+- `measure_ref.py` measures ghosts on reference frames: light position,
+  then per ghost box its centre, RMS size and aspect, after subtracting a
+  light-off frame when there is one. Compact ghosts use the blob's moments;
+  big soft ovals use a hand-placed ellipse from the spec (an automatic rim fit
+  is there but not stable enough). `tests/spec_hawk.json` is the spec used
+  for the Hawk APL 50 / V-Lite 35 frames (images not in the repo).
+
+  ```
+  python3 measure_ref.py spec.json --sheet ghosts.jpg > measured.json
+  python3 measure_ref.py spec.json --jitter   # box-sensitivity table
+  ```
+
 ## Findings so far (2026-12-01)
 
 - **Measure at the real light positions.** A ghost's position is not a fixed
@@ -59,3 +71,13 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   - **What it means:** the search identifies lenses well, but a lens that isn't
     in the library needs the refinement step, especially of the anamorphic
     attachment.
+
+## Stage 2 findings (2026-12-02)
+
+- The Hawk references show only 2-4 distinct ghosts per lens, mostly with the
+  light near the frame centre, so the match criterion is "all visible ghosts"
+  rather than 8.
+- Ghost brightness from 8-bit graded video is not usable; match position,
+  size and aspect.
+- The stop changes between frames (T2.2-T4), which changes ghost size, so
+  each frame needs its own stop.
