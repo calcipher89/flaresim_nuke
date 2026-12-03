@@ -71,7 +71,7 @@ def main():
                      m['size'] / r['size'] if r.get('size') else 0, [round(v) for v in m['px']],
                      [round(v) for v in r['px']]))
         cands = gm.find_ghosts(diff, L[:2], area)
-        frames_found.append({'frame': f, 'light': gm.to_frame(area, L[0], L[1]), 'cands': cands})
+        frames_found.append({'frame': f, 'light': gm.to_frame(area, L[0], L[1]), 'cands': cands, 'reliable': off is not None})
         for lab, box in fs['ghosts'].items():
             cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
             hit = [i for i, c in enumerate(cands) if c['box'][0] <= cx <= c['box'][2] and c['box'][1] <= cy <= c['box'][3]]
@@ -79,8 +79,12 @@ def main():
         for i, c in enumerate(cands):
             print('   candidate %d box %s energy %.3g' % (i, [int(v) for v in c['box']], c['energy']))
         print('   (%.1f s)' % (time.time() - t0))
-    for t in gm.match_frames(frames_found):
-        print('track %s: %s' % (t['label'], ', '.join('frame %d box %s' % (frames_found[fi]['frame'], [int(v) for v in c['box']])
+    tracks = gm.match_frames(frames_found)
+    if any(f['reliable'] for f in frames_found):
+        gm.predict_missing(tracks, frames_found, area)
+    for t in tracks:
+        print('track %s: %s' % (t['label'], ', '.join('frame %d box %s%s' % (frames_found[fi]['frame'], [int(v) for v in c['box']],
+                                                                               ' (predicted)' if c.get('predicted') else '')
                                                        for fi, c in sorted(t['members'].items()))))
 
 

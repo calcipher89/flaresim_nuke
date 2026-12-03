@@ -573,8 +573,9 @@ def from_frame(active, fx, fy):
 
 def measure_ghost(img, box, active, shape='auto'):
     """One ghost as measure_ref.measure writes it.  shape: 'auto'
-    (footprint), 'oval' (rim fit) or 'box' (the box is the ghost's outline,
-    as measure_ref's artist ellipse).  None when nothing is there."""
+    (footprint), 'oval' (rim fit), 'box' (the box is the ghost's outline,
+    as measure_ref's artist ellipse) or 'position' (footprint centre only,
+    as measure_ref's use=position).  None when nothing is there."""
     m = measure_box(img, box, active)
     if m is None and shape != 'box':
         return None
@@ -594,6 +595,10 @@ def measure_ghost(img, box, active, shape='auto'):
     m.update({'pos': [fx, fy], 'sx': m['sx_px'] / w, 'sy': m['sy_px'] / w,
               'size': math.sqrt(m['sx_px'] * m['sy_px']) / w,
               'aspect': m['sx_px'] / m['sy_px'], 'box': [float(v) for v in box], 'use': 'full'})
+    if shape == 'position':
+        m['use'] = 'position'
+        for k in ('sx', 'sy', 'size', 'aspect'):
+            m[k] = None
     return m
 
 
@@ -691,6 +696,11 @@ def find_ghosts(diff, light_px, active, sensitivity=1.0, max_ghosts=10, work_wid
         # a long thin blob through the light's row is the anamorphic streak
         if bw > 6 * bh and y0 - 2 <= ly <= y1 + 2:
             continue
+        # glare and set lights: very big blobs, or big ones running into the frame edge
+        ph = by1 - by0 + 1
+        edge = x0 <= bx0 + 1 or x1 >= bx1 - 1 or y0 <= by0 + 1 or y1 >= by1 - 1
+        if bw > 0.3 * pw or bh > 0.45 * ph or (edge and (bw > 0.12 * pw or bh > 0.2 * ph)):
+            continue
         pad_x, pad_y = max(3, 0.35 * bw), max(3, 0.35 * bh)
         box = [max(ax0, (x0 - pad_x) * k), max(ay0, (y0 - pad_y) * k),
                min(ax1, (x1 + 1 + pad_x) * k - 1), min(ay1, (y1 + 1 + pad_y) * k - 1)]
@@ -706,51 +716,89 @@ def find_ghosts(diff, light_px, active, sensitivity=1.0, max_ghosts=10, work_wid
     return out
 
 
+def _pred(t, L):
+    """Where track t's ghost should be with the light at L (frame widths)."""
+    ln = math.hypot(*L)
+    if t['m'] is not None and ln > 0.02:
+        return (t['m'] * L[0] - t['perp'] * L[1] / ln, t['m'] * L[1] + t['perp'] * L[0] / ln)
+    return t['pos']
+
+
 def match_frames(frames, max_tracks=8):
     """Link each frame's candidates into ghosts seen across frames.
 
-    frames: [{'light': (fx, fy) frame widths, 'cands': [find_ghosts entries]}].
+    frames: [{'light': (fx, fy) frame widths, 'cands': [find_ghosts
+    entries], 'reliable': bool}] - reliable frames had a light-off frame
+    subtracted, so their candidates are mostly real ghosts.
     A ghost sits on the line through the picture centre and the light, at a
     roughly fixed multiple m of the light's position, so a candidate joins
     the track whose m predicts its position best (within 4 % of frame width
     plus 15 % of its distance from the centre).  With the light near the
-    centre, the nearest track wins.  Returns tracks, best first:
-    [{'label': 'A', 'members': {frame index: candidate}}]."""
+    centre, the nearest track wins.  When some frames are reliable, only
+    tracks seen on one of them are kept (candidates on the other frames are
+    mostly the set's own lights).  Returns tracks, best first:
+    [{'label': 'A', 'members': {frame index: candidate}, 'm', 'perp'}]."""
     tracks = []
-    allc = [(c['energy'], fi, c) for fi, f in enumerate(frames) for c in f['cands']]
-    allc.sort(key=lambda t: -t[0])
-    for _e, fi, c in allc:
+    allc = [(bool(f.get('reliable')), c['energy'], fi, c) for fi, f in enumerate(frames) for c in f['cands']]
+    allc.sort(key=lambda t: (not t[0], -t[1]))
+    for _r, _e, fi, c in allc:
         L = frames[fi]['light']
         p = c['pos']
         best, best_err = None, None
         for t in tracks:
             if fi in t['members']:
                 continue
-            if t['m'] is not None and math.hypot(*L) > 0.02:
-                pred = (t['m'] * L[0] + t['perp'] * -L[1] / math.hypot(*L),
-                        t['m'] * L[1] + t['perp'] * L[0] / math.hypot(*L))
-            else:
-                pred = t['pos']
+            pred = _pred(t, L)
             err = math.hypot(p[0] - pred[0], p[1] - pred[1])
             if err < 0.04 + 0.15 * math.hypot(*p) and (best_err is None or err < best_err):
                 best, best_err = t, err
-        if math.hypot(*L) > 0.02:
-            ln = math.hypot(*L)
+        ln = math.hypot(*L)
+        if ln > 0.02:
             m = (p[0] * L[0] + p[1] * L[1]) / (ln * ln)
             perp = (p[1] * L[0] - p[0] * L[1]) / ln
         else:
             m, perp = None, 0.0
         if best is None:
-            tracks.append({'members': {fi: c}, 'm': m, 'perp': perp, 'pos': p, 'energy': c['energy']})
+            tracks.append({'members': {fi: c}, 'm': m, 'perp': perp, 'pos': p, 'energy': c['energy'],
+                           'reliable': int(bool(frames[fi].get('reliable')))})
         else:
             best['members'][fi] = c
             best['energy'] += c['energy']
+            best['reliable'] += int(bool(frames[fi].get('reliable')))
             if best['m'] is None:
                 best['m'], best['perp'] = m, perp
-    tracks.sort(key=lambda t: (-len(t['members']), -t['energy']))
+    if any(f.get('reliable') for f in frames):
+        tracks = [t for t in tracks if t['reliable']]
+    tracks.sort(key=lambda t: (-t['reliable'], -len(t['members']), -t['energy']))
     tracks = tracks[:max_tracks]
     for i, t in enumerate(tracks):
         t['label'] = chr(ord('A') + i)
+    return tracks
+
+
+def predict_missing(tracks, frames, active):
+    """Boxes for each track on the frames it wasn't found on, where its m
+    puts it, the size of its found boxes; marked 'predicted'.  A track that
+    can't be placed (light at the centre, or off the picture) is left out
+    on that frame."""
+    ax0, ay0, ax1, ay1 = active
+    for t in tracks:
+        if t['m'] is None:
+            continue
+        ws = [c['box'][2] - c['box'][0] for c in t['members'].values()]
+        hs = [c['box'][3] - c['box'][1] for c in t['members'].values()]
+        bw, bh = sorted(ws)[len(ws) // 2], sorted(hs)[len(hs) // 2]
+        for fi, f in enumerate(frames):
+            if fi in t['members'] or math.hypot(*f['light']) <= 0.02:
+                continue
+            fx, fy = _pred(t, f['light'])
+            cx, cy = from_frame(active, fx, fy)
+            box = [cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0]
+            if box[2] < ax0 + 0.25 * bw or box[0] > ax1 - 0.25 * bw or box[3] < ay0 + 0.25 * bh or box[1] > ay1 - 0.25 * bh:
+                continue
+            box = [max(ax0, box[0]), max(ay0, box[1]), min(ax1, box[2]), min(ay1, box[3])]
+            t['members'][fi] = {'box': [float(round(v)) for v in box], 'pos': (fx, fy), 'energy': 0.0,
+                                'size': 0.0, 'predicted': True}
     return tracks
 
 

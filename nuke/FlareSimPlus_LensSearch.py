@@ -71,8 +71,8 @@ except ImportError:
 TAG = 'fsp_lens_search'          # knob that marks a Lens Search group
 NODE_LABEL = 'FlareSim+ Lens Search'
 SLOTS = 'ABCDEFGH'
-SHAPES = ['auto', 'oval', 'box']
-SHAPE_LABELS = ['Auto (footprint)', 'Oval (rim fit)', 'Box is the outline']
+SHAPES = ['auto', 'oval', 'box', 'position']
+SHAPE_LABELS = ['Auto (footprint)', 'Oval (rim fit)', 'Box is the outline', 'Position only']
 MODES = ['quick', 'full']
 MODE_LABELS = ['Quick (about a minute)', 'Full (10-20 minutes)']
 USER_DIR = os.path.join(os.path.expanduser('~'), '.nuke', 'FlareSim')
@@ -294,7 +294,9 @@ def build(g):
         k = nuke.Enumeration_Knob('shape_' + s, '', SHAPE_LABELS)
         k.clearFlag(nuke.STARTLINE)
         k.setTooltip('Auto: the bright footprint in the box.  Oval: fits the rim of a ring-shaped ghost.  '
-                     'Box is the outline: the box itself is the ghost (for ghosts the fits get wrong).')
+                     'Box is the outline: the box itself is the ghost (draw it tight around the ghost when the '
+                     'fits get it wrong, e.g. over a person or a lamp).  Position only: only the centre counts '
+                     '(a ghost whose shape you can\'t see well).')
         g.addKnob(k)
         k = nuke.String_Knob('frames_' + s, 'frames')
         k.clearFlag(nuke.STARTLINE)
@@ -651,6 +653,7 @@ def detect(node):
 def _detect(node):
     frames = ref_frames(node)
     area = picture_area(node)
+    offs = off_frame_for(node, frames)
     prog = _Progress('Lens Search: detecting ghosts')
     try:
         imgs = load_frames(node, frames, prog)
@@ -659,8 +662,12 @@ def _detect(node):
             prog.set(0.5 + 0.4 * i / len(frames), 'Finding ghosts on frame %d' % f)
             diff, L = imgs[f]
             cands = gm.find_ghosts(diff, L[:2], area, sensitivity=node['sensitivity'].value())
-            found.append({'frame': f, 'light': gm.to_frame(area, L[0], L[1]), 'light_px': L, 'cands': cands})
+            found.append({'frame': f, 'light': gm.to_frame(area, L[0], L[1]), 'light_px': L, 'cands': cands,
+                          'reliable': offs[f] is not None})
         tracks = gm.match_frames(found, max_tracks=len(SLOTS))
+        if any(fd['reliable'] for fd in found):
+            gm.predict_missing(tracks, found, area)
+        n_pred = sum(1 for t in tracks for c in t['members'].values() if c.get('predicted'))
         undo = nuke.Undo()
         undo.begin('Detect Ghosts')
         try:
@@ -684,6 +691,12 @@ def _detect(node):
         prog.done()
     n = len(tracks)
     msg = 'Found %d ghost%s on %d frames.' % (n, '' if n == 1 else 's', len(frames))
+    if n_pred:
+        msg += ('  %d box%s placed where the ghost should be (no light-off frame to find it on): check those '
+                'first.' % (n_pred, '' if n_pred == 1 else 'es'))
+    if not any(offs.values()):
+        msg += ('  Without a light-off frame the set\'s own lights look like ghosts too: connect LightOff '
+                'if you have one.')
     if not n:
         msg += '  Try a higher Sensitivity, or add ghosts by hand (Add Ghost).'
     _debug(msg)

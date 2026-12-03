@@ -109,7 +109,8 @@ for rec in meas:
         if lab not in ref['ghosts']:
             continue
         r = ref['ghosts'][lab]
-        if r.get('method') == 'manual ellipse':
+        if r.get('method') == 'manual ellipse' or all(abs(v - round(v)) < 1e-9 for v in r['px']):
+            print('frame %d ghost %s: hand-set in measure_ref\'s data, not compared' % (rec['on'], lab))
             continue
         m = rec['ghosts'].get(s)
         if m is None:
@@ -137,16 +138,48 @@ for s in L.SLOTS:
                                                      [[int(v) for v in L.box_at(g, s, f)] for f in L.ghost_frames(g, s)]))
 nuke.scriptSaveAs(os.path.join(out_dir, 'lens_search_%s_detected.nk' % case), overwrite=1)
 
-# 3. search on the spec boxes
+# 3. search on boxes that reproduce measure_ref's data: hand-set centres
+# (whole-pixel px in the measured JSON) and the spec's artist ellipses become
+# "Box is the outline" boxes, use=position ghosts "Position only".
 for s in L.SLOTS:
     g['frames_' + s].setValue('')
     g['ghost_' + s].clearAnimated()
 for lab, s in slot_of.items():
     on = [f for f in frames if lab in fspec[f]['ghosts']]
+    shape = 0
     for f in on:
-        L.set_box(g, s, f, fspec[f]['ghosts'][lab])
+        r = measured_ref[f]['ghosts'].get(lab, {})
+        ell = fspec[f].get('ellipse', {}).get(lab)
+        hand = r and all(abs(v - round(v)) < 1e-9 for v in r['px'])
+        if ell or hand:
+            cx, cy, ax, ay = ell if ell else (r['px'][0], r['px'][1], 2 * r['sx_px'], 2 * r['sy_px'])
+            L.set_box(g, s, f, [cx - ax, cy - ay, cx + ax, cy + ay])
+            shape = 2
+        else:
+            L.set_box(g, s, f, fspec[f]['ghosts'][lab])
+        if fspec[f].get('use', {}).get(lab) == 'position':
+            shape = 3
+    if shape == 2 and not all(fspec[f].get('ellipse', {}).get(lab) or
+                              all(abs(v - round(v)) < 1e-9 for v in measured_ref[f]['ghosts'][lab]['px']) for f in on):
+        print('note: ghost %s mixes hand-set and measured frames; all measured as box outlines' % lab)
+        for f in on:
+            r = measured_ref[f]['ghosts'][lab]
+            cx, cy, ax, ay = r['px'][0], r['px'][1], 2 * r['sx_px'], 2 * r['sy_px']
+            L.set_box(g, s, f, [cx - ax, cy - ay, cx + ax, cy + ay])
+    g['shape_' + s].setValue(shape)
     g['frames_' + s].setValue(' '.join(str(f) for f in on))
 L.refresh_slots(g)
+meas, spc, problems = L._measure(g, None, L._Progress('measure'))
+for rec in meas:
+    for lab, s in slot_of.items():
+        r = measured_ref[rec['on']]['ghosts'].get(lab)
+        m = rec['ghosts'].get(s)
+        if r and m:
+            dp = math.hypot(m['pos'][0] - r['pos'][0], m['pos'][1] - r['pos'][1])
+            ds = abs(math.log(m['size'] / r['size'])) if m.get('size') and r.get('size') else 0.0
+            check('search input: frame %d ghost %s = measure_ref data' % (rec['on'], lab), dp < 0.002 and ds < 0.02,
+                  'pos %.4f size %.3f' % (dp, ds))
+L.LENS_DIR = os.path.join(out_dir, 'lenses')     # don't touch the user's lens folder
 if not no_search:
     job = L.run_search(g, mode=opts.get('--mode', 'quick'), wait=True)
     check('search finished', job.status == 'done', job.message)
