@@ -44,12 +44,13 @@ spec lens entry, "fit" block (all optional except base):
 import argparse
 import itertools
 import json
+import subprocess
 import math
 import os
 import sys
 
 import numpy as np
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import gaussian_filter, map_coordinates
 from scipy.optimize import nnls
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -71,6 +72,9 @@ RAYS_COUNT = 40
 RAYS_COUNTS = (4, 12, 40)   # rays counts tried by the spike fit
 CLIP_R_MAX = 15.0         # px: a bigger clipped core can't be told from the haze
 VEIL_PENALTY = 25.0       # weight of the rays' lift of the all-round veil
+ROUND_RINGS = ((30, 60), (60, 100))   # px: rings where the core bloom's roundness is checked
+ROUND_MIN = 0.15          # angular rms always allowed there (relative)
+ROUND_SLACK = 1.5         # x the reference's own angular rms
 MAX_STAR_TINT = 2.0       # Starburst Tint: largest channel over smallest
 MAX_HAZE_TINT = 3.0       # Haze Tint: largest channel over smallest
 MAX_CORE_TINT = 5.0       # Haze Core Tint above this is treated as a wrong Haze Shape
@@ -230,11 +234,32 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
     E = JOINT_EDGES
     T = radial_bins(target, cx.light, mask, E)
     ok = ~np.isnan(T[:, 0]) & (T[:, 1] > 0)
+    # The core bloom's shape (the aperture's diffraction) may be no less round than the
+    # reference's glow: a sharp bloom of a 6-blade iris reads as a hexagon or square.
+    rr = np.hypot(*(np.mgrid[:h, :w][::-1] - np.array(cx.light)[:, None, None]))
+
+    def roundness(lum):
+        out = []
+        for r0, r1 in ROUND_RINGS:
+            m = mask & (rr >= r0) & (rr < r1)
+            a = ang[m].astype(int) % 360
+            n = np.bincount(a, None, 360)
+            if (n == 0).sum() > 200:
+                out.append(np.nan)
+                continue
+            b = np.bincount(a, lum[m], 360)[n > 0] / n[n > 0]
+            out.append(float(b.std() / max(b.mean(), 1e-9)))
+        return np.array(out)
+    allowed = np.maximum(ROUND_MIN, ROUND_SLACK * np.nan_to_num(roundness(target @ LUM), nan=ROUND_MIN))
     stars = {}
-    for sc, ss in itertools.product([0.1, 0.15, 0.2, 0.25], [0.005, 0.01, 0.02, 0.03, 0.06]):
+    for sc, ss in itertools.product([0.1, 0.15, 0.2, 0.25], [0.005, 0.01, 0.02, 0.03, 0.06, 0.1, 0.15]):
         img = cx.render('starburst', starburst_enable=True, starburst_gain=1.0, starburst_scale=sc,
                         starburst_softness=ss, starburst_tint=[1, 1, 1], rays_gain=0.0)
+        rs = roundness(img @ LUM)
+        if np.any(np.nan_to_num(rs) > allowed):
+            continue
         stars[(sc, ss)] = radial_bins(img, cx.light, mask, E)
+    report['core_round'] = {'ref_allowed': [float(v) for v in allowed], 'kept': len(stars)}
     best = None
     radii = [0.05, 0.08, 0.12, 0.18, 0.27, 0.4, 0.6]
     for r, sh, a in itertools.product(radii, [0.3, 0.6, 0.85, 0.999], aspects):
@@ -549,6 +574,116 @@ def fit_streak(cx, pair, report, calib=None):
     return text
 
 
+# ---------------------------------------------------------------- ghost levels
+
+GHOST_MIN_CONTRAST = 0.03   # base-render ghosts fainter than this (linear) are left alone
+GHOST_DIM_BELOW = 0.6       # a ghost the reference shows at < this x ours is dimmed to match
+GHOST_MIN_GAIN = 0.05
+
+
+def find_probe():
+    env = os.environ.get('FLARESIM_GHOST_PROBE')
+    if env:
+        return env
+    root = os.path.normpath(os.path.join(HERE, '..', '..'))
+    for d in ('build', os.path.join('build', 'Release')):
+        for n in ('flaresim_ghost_probe', 'flaresim_ghost_probe.exe'):
+            q = os.path.join(root, d, n)
+            if os.path.isfile(q):
+                return q
+    raise FileNotFoundError('flaresim_ghost_probe not found (build the repo or set FLARESIM_GHOST_PROBE)')
+
+
+def probe_ghosts(lens_file, light, size, fov, top=25):
+    """The lens's most visible ghosts for a light (px, y down): [(pair, x, y, sx, sy)] in px."""
+    w, h = size
+    lx = (light[0] - w / 2) / w
+    ly = (h / 2 - light[1]) / w
+    out = subprocess.run([find_probe(), '--fov', '%g' % fov, '--aspect', '%g' % (w / h), '--top', str(top),
+                          '--coarse', '24', '--light', '%.5f,%.5f' % (lx, ly), lens_file],
+                         check=True, capture_output=True, text=True).stdout
+    d = json.loads(out.splitlines()[0])
+    res = []
+    for a, b, cx, cy, sx, sy, *_ in d['lights'][0]['ghosts']:
+        res.append(('%d-%d' % (a, b), w / 2 + cx * w, h / 2 - cy * w, max(sx * w, 2.0), max(sy * w, 2.0)))
+    return res
+
+
+def _blob(lum, x, y, sx, sy):
+    """A ghost's window, its rim level and its contrast above the rim (max in the window)."""
+    h, w = lum.shape
+    R = int(3 * max(sx, sy) + 6)
+    x0, x1 = max(0, int(x) - R), min(w, int(x) + R + 1)
+    y0, y1 = max(0, int(y) - R), min(h, int(y) + R + 1)
+    if x1 - x0 < 5 or y1 - y0 < 5:
+        return None
+    win = lum[y0:y1, x0:x1]
+    rim = float(np.median(np.r_[win[0], win[-1], win[:, 0], win[:, -1]]))
+    # the ghost's level: the brightest smoothed pixel within one sigma of its centre
+    rc = max(2, int(min(sx, sy)))
+    cy, cx = int(y) - y0, int(x) - x0
+    core = gaussian_filter(win, 1.5)[max(0, cy - rc):cy + rc + 1, max(0, cx - rc):cx + rc + 1]
+    return (y0, y1, x0, x1), rim, float(core.max() - rim) if core.size else 0.0
+
+
+def apply_ghost_gains(base, light, gains, ghosts):
+    """base with each listed ghost scaled about its window's rim level (a ghost-only render)."""
+    out = base.copy()
+    lum = base @ LUM
+    for pair, x, y, sx, sy in ghosts:
+        if pair not in gains:
+            continue
+        b = _blob(lum, x, y, sx, sy)
+        if b is None:
+            continue
+        (y0, y1, x0, x1), rim, _ = b
+        win = out[y0:y1, x0:x1]
+        rimc = np.median(np.r_[win[0], win[-1], win[:, 0], win[:, -1]], axis=0)
+        out[y0:y1, x0:x1] = rimc + gains[pair] * np.maximum(win - rimc, 0) + np.minimum(win - rimc, 0)
+    return out
+
+
+def override_gains(text, skip=()):
+    """{pair: gain} of the plain 'A-B gain=x' overrides in a ghost_overrides text."""
+    g = {}
+    for part in (text or '').split(';'):
+        f = part.split()
+        if len(f) >= 2 and f[0] not in skip and f[1].startswith('gain=') and ' streak=' not in part:
+            g[f[0]] = float(f[1][5:])
+    return g
+
+
+def fit_ghost_levels(ref, base, light, mask, lens_file, size, fov, report, protect=()):
+    """Ghosts the render shows much brighter than the reference are dimmed (gain override).
+
+    Each of the lens's visible ghosts (ghost probe) is compared by its contrast above its own
+    window's rim, in the base render and in the reference at the same place."""
+    ghosts = probe_ghosts(lens_file, light, size, fov)
+    lb, lr = base @ LUM, ref @ LUM
+    gains, rows, seen = {}, [], []
+    # smallest first: a broad ghost whose centre holds a smaller one's peak is not measured
+    for pair, x, y, sx, sy in sorted(ghosts, key=lambda g: max(g[3], g[4])):
+        if any(math.hypot(x - u, y - v) <= max(2, min(sx, sy)) + 3 for u, v in seen):
+            continue
+        # a ghost whose window takes in the light's own glow can't be measured
+        if pair in protect or math.hypot(x - light[0], y - light[1]) < 3 * max(sx, sy) + 12:
+            continue
+        bb = _blob(lb, x, y, sx, sy)
+        if bb is None or bb[2] < GHOST_MIN_CONTRAST:
+            continue
+        (y0, y1, x0, x1), _, cb = bb
+        if mask[y0:y1, x0:x1].mean() < 0.7:
+            continue
+        seen.append((x, y))
+        cr = max(_blob(lr, x, y, sx, sy)[2], 0.0)
+        k = cr / cb
+        rows.append({'pair': pair, 'xy': [round(x), round(y)], 'ours': cb, 'ref': cr})
+        if k < GHOST_DIM_BELOW:
+            gains[pair] = round(max(k, GHOST_MIN_GAIN), 3)
+    report['ghost_levels'] = {'checked': rows, 'gains': gains}
+    return gains, ghosts
+
+
 # ---------------------------------------------------------------- per shot
 
 SHOT_RADIUS_STEPS = (1.0, 1.5, 2.5, 4.0)   # Haze Radius tried per shot, x the look's
@@ -767,8 +902,17 @@ def fit(spec, lens, base_dir, start, measured=None, frame=None, cal_dir=None):
     k['starburst_gain'] = 0.0
     k['rays_gain'] = 0.0
     h, w = ref.shape[:2]
-    cx = Ctx(ref, base, light, mask, info['fov'], (w, h), fcfg.get('light_rgb', [1, 1, 1]), k)
     report = {'lens': lens, 'frame': fr, 'light': list(light), 'has_off': has_off}
+    ghost_gains = {}
+    if fcfg.get('lens_file') and has_off:
+        ghost_gains, ghosts = fit_ghost_levels(ref, base, light, mask, fcfg['lens_file'], (w, h),
+                                               info['fov'], report, protect=(fcfg.get('streak_ghost'),))
+        base = apply_ghost_gains(base, light, ghost_gains, ghosts)
+        if ghost_gains:
+            old = [p.strip() for p in k.get('ghost_overrides', '').split(';') if p.strip()]
+            old = [p for p in old if p.split()[0] not in ghost_gains]
+            k['ghost_overrides'] = '; '.join(old + ['%s gain=%g' % kv for kv in sorted(ghost_gains.items())])
+    cx = Ctx(ref, base, light, mask, info['fov'], (w, h), fcfg.get('light_rgb', [1, 1, 1]), k)
     if not has_off:
         report['warning'] = 'no light-off plate: veil levels include the scene'
     peaks, _, _ = detect_spikes(ref - base, light)
@@ -778,6 +922,8 @@ def fit(spec, lens, base_dir, start, measured=None, frame=None, cal_dir=None):
     if cal_dir:
         path = os.path.join(cal_dir, 'c0_%d.exr' % fr)
         cal = ml.load_exr(path, 'flare', size=(w, h))
+        if ghost_gains:
+            cal = apply_ghost_gains(cal, light, ghost_gains, ghosts)
         calib = streak_calibration(base, cal, (w, h))
         report['streak_calib'] = calib
     text = fit_streak(cx, fcfg.get('streak_ghost'), report, calib)
@@ -829,6 +975,13 @@ def main(argv):
             ref, base, light, mask, has_off = load_frame(spec, a.lens, fr, a.base, measured)
             h, w = ref.shape[:2]
             cal = ml.load_exr(os.path.join(a.cal, 'c0_%d.exr' % fr), 'flare', size=(w, h)) if a.cal else None
+            gg = override_gains(knobs.get('ghost_overrides', ''), skip=(fcfg.get('streak_ghost'),))
+            if gg and fcfg.get('lens_file'):
+                # the look's ghost dimming, on this frame's base renders (made without it)
+                ghosts = probe_ghosts(fcfg['lens_file'], light, (w, h), info['fov'])
+                base = apply_ghost_gains(base, light, gg, ghosts)
+                if cal is not None:
+                    cal = apply_ghost_gains(cal, light, gg, ghosts)
             pat = spec['image_dir'].rstrip('/') + '/' + spec['pattern']
             on = ml.load_png(pat % fr, spec.get('active'))
             yy, xx = np.mgrid[:h, :w]
