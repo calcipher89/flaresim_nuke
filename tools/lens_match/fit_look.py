@@ -75,6 +75,8 @@ VEIL_PENALTY = 25.0       # weight of the rays' lift of the all-round veil
 ROUND_RINGS = ((30, 60), (60, 100), (100, 160))   # px: rings where the core bloom's roundness is checked
 ROUND_MIN = 0.15          # angular rms always allowed there (relative)
 ROUND_SLACK = 1.5         # x the reference's own angular rms
+BLOOM_R = 50              # px: rings inside this radius are the core bloom
+BLOOM_WEIGHT = 3.0        # their weight in the haze/core fit
 MAX_STAR_TINT = 1.3       # Starburst Tint: largest channel over smallest
 MAX_HAZE_TINT = 3.0       # Haze Tint: largest channel over smallest
 MAX_CORE_TINT = 5.0       # Haze Core Tint above this is treated as a wrong Haze Shape
@@ -215,7 +217,7 @@ class Ctx:
 JOINT_EDGES = np.array([5, 7, 9, 13, 18, 25, 35, 48, 64, 85, 115, 155, 210, 280, 380, 520, 700, 950])
 
 
-def fit_haze_core(cx, aspects, spike_dirs, report):
+def fit_haze_core(cx, aspects, spike_dirs, report, need_star=False):
     """Haze and the starburst core bloom fitted together on one set of rings.
 
     Each layer is linear in its gains, so every (haze radius, shape, aspect)
@@ -257,14 +259,19 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
     ring_mean = np.nan_to_num(ref_rs[:, 0], nan=np.inf)
     full = np.ones((h, w), bool)
     # key None = no starburst (the haze core carries the bloom)
-    stars = {None: (np.zeros((len(E) - 1, 3)), np.zeros(len(ROUND_RINGS)))}
+    # need_star (spec fit "starburst": "required"): the artist wants the starburst's spikes,
+    # so it is always used and its unevenness is not limited
+    stars = {} if need_star else {None: (np.zeros((len(E) - 1, 3)), np.zeros(len(ROUND_RINGS)))}
     # (softness is a box blur: above ~0.02 the bloom of a 6-blade iris reads as a square in Nuke)
-    for sc, ss in itertools.product([0.1, 0.15, 0.2, 0.25], [0.005, 0.01, 0.02]):
+    for sc, ss in itertools.product([0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5], [0.005, 0.01, 0.02]):
         img = cx.render('starburst', starburst_enable=True, starburst_gain=1.0, starburst_scale=sc,
                         starburst_softness=ss, starburst_tint=[1, 1, 1], rays_gain=0.0)
         sd = np.nan_to_num(ring_stats(img @ LUM, full)[:, 1])
         stars[(sc, ss)] = (radial_bins(img, cx.light, mask, E), sd)
     report['core_round'] = {'ref_allowed': [float(v) for v in allowed]}
+    # the bloom right around the light is what the eye reads first: its rings count more
+    mid = 0.5 * (E[:-1] + E[1:])[ok]
+    bloom_w = np.where(mid < BLOOM_R, BLOOM_WEIGHT, 1.0)
     best = None
     radii = [0.05, 0.08, 0.12, 0.18, 0.27, 0.4, 0.6]
     for r, sh, a in itertools.product(radii, [0.3, 0.6, 0.85, 0.999], aspects):
@@ -275,7 +282,7 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
         for key, (S, sd) in stars.items():
             coef, err = [], 0.0
             for c in range(3):
-                wt = 1.0 / np.maximum(T[ok, c], 1e-4)
+                wt = bloom_w / np.maximum(T[ok, c], 1e-4)
                 A = np.stack([H0[ok, c], Hc[ok, c], S[ok, c]], 1) * wt[:, None]
                 if np.isnan(A).any():
                     err = np.inf
@@ -296,7 +303,9 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
             if coef[:, 0].max() > MAX_HAZE_TINT * max(coef[:, 0].min(), 1e-9):
                 continue
             # the bloom's angular unevenness, at its fitted gain, against the reference glow
-            if np.any(float(LUM @ sb) * sd / ring_mean > allowed):
+            if need_star and sb.max() <= 0:
+                continue
+            if not need_star and np.any(float(LUM @ sb) * sd / ring_mean > allowed):
                 continue
             if best is None or err < best[0]:
                 best = (err, r, sh, a, key, coef)
@@ -331,6 +340,9 @@ def fit_haze(cx, aspects, spike_dirs, report):
     T = radial_bins(target, cx.light, mask, HAZE_EDGES)
     ok = ~np.isnan(T[:, 0])
     ok[:3] = False                       # the core belongs to the starburst
+    # the bloom right around the light is what the eye reads first: its rings count more
+    mid = 0.5 * (E[:-1] + E[1:])[ok]
+    bloom_w = np.where(mid < BLOOM_R, BLOOM_WEIGHT, 1.0)
     best = None
     radii = [0.05, 0.08, 0.12, 0.18, 0.27, 0.4, 0.6]
     for r, s, a in itertools.product(radii, [0.3, 0.6, 0.85, 0.999], aspects):
@@ -925,7 +937,8 @@ def fit(spec, lens, base_dir, start, measured=None, frame=None, cal_dir=None):
     if not has_off:
         report['warning'] = 'no light-off plate: veil levels include the scene'
     peaks, _, _ = detect_spikes(ref - base, light)
-    fit_haze_core(cx, fcfg.get('haze_aspect', [1.0, 1.5, 2.0]), peaks, report)
+    fit_haze_core(cx, fcfg.get('haze_aspect', [1.0, 1.5, 2.0]), peaks, report,
+                  need_star=fcfg.get('starburst') == 'required')
     fit_spikes(cx, report, blocked=tuple(fcfg.get('block_spikes', [])))
     calib = fcfg.get('streak_calib')
     if cal_dir:
