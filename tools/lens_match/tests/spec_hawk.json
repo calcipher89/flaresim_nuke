@@ -1,0 +1,272 @@
+{
+ "image_dir": "/mnt/user-data/uploads/FlareSim/hawk_refs",
+ "pattern": "hawk_lenses_v001_%04d.png",
+ "active": [
+  0,
+  140,
+  1919,
+  939
+ ],
+ "lenses": {
+  "APL50": {
+   "fov": 54.8,
+   "frames": [
+    47,
+    48,
+    58,
+    45,
+    70
+   ]
+  },
+  "VL35": {
+   "fov": 73.0,
+   "frames": [
+    98,
+    104,
+    106
+   ],
+   "exclude": [
+    "E"
+   ],
+   "exclude_why": "E sits at the left frame edge on the streak's row in 98 and 104 and does not move with the light, so it is not a ghost centre (likely the bright end of the anamorphic streak, or a ghost mostly outside the frame). The probe's centroid model can't represent it."
+  }
+ },
+ "frames": [
+  {
+   "on": 47,
+   "off": 50,
+   "light": [
+    950,
+    385
+   ],
+   "ghosts": {
+    "A": [
+     680,
+     620,
+     1220,
+     850
+    ]
+   },
+   "lens": "APL 50",
+   "shape": {
+    "A": "oval"
+   },
+   "ellipse": {
+    "A": [
+     952,
+     718,
+     170,
+     75
+    ]
+   },
+   "stop": 2.8
+  },
+  {
+   "on": 48,
+   "off": 50,
+   "light": [
+    950,
+    385
+   ],
+   "ghosts": {
+    "A": [
+     680,
+     620,
+     1220,
+     850
+    ]
+   },
+   "lens": "APL 50",
+   "shape": {
+    "A": "oval"
+   },
+   "ellipse": {
+    "A": [
+     936,
+     715,
+     169,
+     79
+    ]
+   },
+   "stop": 2.8
+  },
+  {
+   "on": 58,
+   "off": 60,
+   "light": [
+    1025,
+    438
+   ],
+   "ghosts": {
+    "A": [
+     640,
+     570,
+     1130,
+     800
+    ],
+    "B": [
+     730,
+     790,
+     830,
+     890
+    ]
+   },
+   "lens": "APL 50",
+   "shape": {
+    "A": "oval"
+   },
+   "ellipse": {
+    "A": [
+     885,
+     664,
+     162,
+     71
+    ]
+   },
+   "stop": 4
+  },
+  {
+   "on": 45,
+   "light": [
+    1300,
+    595
+   ],
+   "ghosts": {
+    "A": [
+     330,
+     340,
+     800,
+     580
+    ]
+   },
+   "lens": "APL 50",
+   "use": {
+    "A": "low"
+   },
+   "shape": {
+    "A": "oval"
+   },
+   "ellipse": {
+    "A": [
+     554,
+     462,
+     164,
+     91
+    ]
+   },
+   "stop": 2.2
+  },
+  {
+   "on": 70,
+   "light": [
+    1266,
+    603
+   ],
+   "ghosts": {
+    "A": [
+     380,
+     350,
+     830,
+     590
+    ]
+   },
+   "lens": "APL 50",
+   "use": {
+    "A": "low"
+   },
+   "shape": {
+    "A": "oval"
+   },
+   "ellipse": {
+    "A": [
+     602,
+     456,
+     163,
+     87
+    ]
+   },
+   "stop": 4
+  },
+  {
+   "on": 98,
+   "off": 100,
+   "light": [
+    995,
+    438
+   ],
+   "ghosts": {
+    "S": [
+     600,
+     610,
+     1240,
+     670
+    ],
+    "E": [
+     0,
+     380,
+     120,
+     500
+    ],
+    "U": [
+     670,
+     140,
+     900,
+     330
+    ]
+   },
+   "lens": "V-Lite 35",
+   "use": {
+    "U": "position"
+   },
+   "shape": {},
+   "stop": 2.2
+  },
+  {
+   "on": 104,
+   "light": [
+    1065,
+    575
+   ],
+   "ghosts": {
+    "B": [
+     760,
+     460,
+     900,
+     540
+    ],
+    "E": [
+     0,
+     520,
+     120,
+     640
+    ]
+   },
+   "lens": "V-Lite 35",
+   "shape": {},
+   "stop": 2.2
+  },
+  {
+   "on": 106,
+   "light": [
+    825,
+    545
+   ],
+   "ghosts": {
+    "B": [
+     1060,
+     490,
+     1180,
+     570
+    ]
+   },
+   "lens": "V-Lite 35",
+   "use": {
+    "B": "low"
+   },
+   "shape": {},
+   "stop": 2.8
+  }
+ ],
+ "notes": "use: full (default) | low (no light-off frame or contaminated: low weight) | position (shape not usable); shape oval = rim fit; ellipse = artist's [cx, cy, semi_x, semi_y] in pixels, overrides the fit; stop = T-stop from the slate (used as f-number); aspect = picture width/height",
+ "aspect": 2.4
+}
