@@ -146,8 +146,13 @@ def frame_peaks(tabs):
     return [max([c['vis'] for c in t.values() if _seen(c)] or [0.0]) for t in tabs]
 
 
-def score(ref, entry, top=40, detail=False):
-    """Lower is better.  Returns cost, or (cost, details) with detail=True."""
+def score(ref, entry, top=40, detail=False, labels_only=False):
+    """Lower is better.  Returns cost, or (cost, details) with detail=True.
+
+    labels_only: only the label-to-ghost cost (no prominence step, no extra
+    ghost penalty).  It can only be lower than the full score, so the quick
+    library pass uses it on cheap probe features to throw out lenses whose
+    ghosts can't land where the reference's do."""
     tabs = frame_tables(entry)
     if len(tabs) != len(ref['frames']):
         raise ValueError('entry was probed at %d lights, reference has %d frames'
@@ -173,7 +178,7 @@ def score(ref, entry, top=40, detail=False):
             for o in obs:
                 c = tabs[o['fi']].get(k)
                 if c:
-                    faint = c['vis'] * PROMINENCE < peaks[o['fi']]
+                    faint = not labels_only and c['vis'] * PROMINENCE < peaks[o['fi']]
                     s += o['w'] * _obs_cost(o, c, faint)
                 else:
                     s += o['w'] * UNMATCHED
@@ -192,6 +197,8 @@ def score(ref, entry, top=40, detail=False):
     # brighter (EXTRA_RATIO x vis) than the dimmest matched ghost of a frame,
     # outside the light's glare and not part of the streak.  One per pair,
     # its worst frame; cost grows with the log of the ratio, uncapped.
+    if labels_only:
+        return (total, {'matched': matched, 'extras': [], 'tabs': tabs, 'peaks': peaks}) if detail else total
     used = set(k for k in matched.values() if k)
     extras = {}
     for fi, t in enumerate(tabs):
