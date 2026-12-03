@@ -153,6 +153,21 @@ if(FLARESIM_BUILD_TESTS)
         target_compile_options(flaresim_ghost_probe PRIVATE -O3)
     endif()
 
+    # Look fitter: haze / starburst / dirt layers of one light, as the node draws them.
+    add_executable(flaresim_extras_render tools/lens_match/extras_render.cpp ${FLARESIM_CORE_SOURCES})
+    target_include_directories(flaresim_extras_render PRIVATE src)
+    target_link_libraries(flaresim_extras_render PRIVATE Threads::Threads)
+    if(NOT MSVC)
+        target_compile_options(flaresim_extras_render PRIVATE -O2)
+    endif()
+    add_test(NAME extras_render
+             COMMAND flaresim_extras_render --size 320,160 --fov 50 --light 100,60 --layer starburst
+                     aperture_blades=6 starburst_gain=20 rays_gain=1 rays_count=8 haze_tint=1,1,1
+                     -o ${CMAKE_CURRENT_BINARY_DIR}/extras_render_test.raw)
+    add_test(NAME extras_render_bad_knob
+             COMMAND flaresim_extras_render --size 64,32 --light 1,1 --layer haze no_such_knob=1 -o x.raw)
+    set_tests_properties(extras_render_bad_knob PROPERTIES WILL_FAIL TRUE)
+
     add_executable(flaresim_preview_test src/preview_test.cpp)
     target_include_directories(flaresim_preview_test PRIVATE src)
     target_link_libraries(flaresim_preview_test PRIVATE flaresim_preview)
