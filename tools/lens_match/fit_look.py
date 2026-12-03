@@ -60,9 +60,15 @@ import measure_look as ml  # noqa: E402
 LUM = np.array([0.2126, 0.7152, 0.0722])
 HAZE_EDGES = np.array([10, 14, 19, 26, 35, 47, 63, 85, 115, 155, 210, 280, 380, 520, 700, 950])
 CORE_R = np.array([4, 6, 9, 13, 18, 25, 35, 48, 64])
-WEDGE_R = np.array([30, 45, 65, 90, 115, 140, 170, 200])
+WEDGE_R = np.array([30, 45, 65, 90, 115, 140, 170, 200, 250])
+WEDGE_FIT_R = 250          # spike brightness is scored out to this radius (px)
+WEDGE_WIDTH_R = (45, 170)  # spike width is scored in this radius range (px): reference
+                           # spikes keep a constant pixel width while the engine's rays
+                           # keep a constant angle, so they can only agree near the core
+WIDTH_TOL_PX = 4.0         # spike width error scale, pixels across the spike
 SPIKE_SIGMA = 4.0          # a spike direction must stand this many noise rms above the median
 RAYS_COUNT = 40
+RAYS_COUNTS = (4, 12, 40)   # rays counts tried by the spike fit
 CLIP_R_MAX = 15.0         # px: a bigger clipped core can't be told from the haze
 VEIL_PENALTY = 25.0       # weight of the rays' lift of the all-round veil
 MAX_CORE_TINT = 5.0       # Haze Core Tint above this is treated as a wrong Haze Shape
@@ -375,10 +381,21 @@ def fit_spikes(cx, report, blocked=()):
         return
     main = peaks[0]
     opp = [p for p in peaks[1:] if abs((p - main - 180 + 180) % 360 - 180) < 12]
+    if not opp:
+        # the opposite spike is often wider and softer than the main one, so
+        # it can miss the peak test; keep it when its wedge is clearly there
+        am, _ = wedge(resid, cx.light, main)
+        ao, _ = wedge(resid, cx.light, (main + 180) % 360)
+        KM = (WEDGE_R >= 45) & (WEDGE_R <= 140)
+        if np.median(ao[KM]) > 0.4 * max(np.median(am[KM]), 1e-6):
+            opp = [(main + 180) % 360]
     targets = [main] + ([opp[0]] if opp else [])
-    score, seed, angle = seed_search(targets)
+    # Few rays put the light on the spikes without lifting the veil; many
+    # rays add fine detail.  Each count gets its own seed.
+    seeds = {n: seed_search(targets, n=n) for n in RAYS_COUNTS}
     ref_w = {a: wedge(resid, cx.light, a) for a in targets}
-    K = WEDGE_R <= 140
+    K = (WEDGE_R >= WEDGE_WIDTH_R[0]) & (WEDGE_R <= WEDGE_FIT_R)
+    KW = (WEDGE_R >= WEDGE_WIDTH_R[0]) & (WEDGE_R <= WEDGE_WIDTH_R[1])
     # The haze already matches the all-round veil: rays that lift the ring
     # medians (many wide rays) are penalised.
     h, w = resid.shape[:2]
@@ -388,8 +405,10 @@ def fit_spikes(cx, report, blocked=()):
     no_rays = cx.render('haze') + cx.render('starburst', rays_gain=0.0)
     v0 = radial_bins(no_rays, cx.light, vmask, VE)[:, 1]
     best = None
-    for rg, rl, rw in itertools.product([0.5, 1, 2, 4], [0.03, 0.06, 0.1], [0.3, 0.6, 1.2, 2.5]):
-        img = cx.render('starburst', rays_gain=rg, rays_count=RAYS_COUNT, rays_seed=seed,
+    for n, rg, rl, rw in itertools.product(RAYS_COUNTS, [0.5, 1, 2, 4, 8], [0.06, 0.1, 0.15, 0.25],
+                                           [0.6, 1.2, 2.5, 4.0]):
+        score, seed, angle = seeds[n]
+        img = cx.render('starburst', rays_gain=rg, rays_count=n, rays_seed=seed,
                         rays_angle=angle, rays_length=rl, rays_width=rw, rays_spread=360,
                         rays_tint=[1, 1, 1])
         img -= cx.render('starburst', rays_gain=0.0)
@@ -399,11 +418,13 @@ def fit_spikes(cx, report, blocked=()):
             am, wd = wedge(img, cx.light, a)
             ra, rwid = ref_w[a]
             e += np.sum(np.log(np.maximum(am[K], 1e-3) / np.maximum(ra[K], 1e-2)) ** 2)
-            e += np.sum(((wd[K] - rwid[K]) / 8) ** 2)
+            px = np.radians(1.0) * WEDGE_R[KW]         # degrees -> pixels across at each radius
+            e += np.sum(((wd[KW] - rwid[KW]) * px / WIDTH_TOL_PX) ** 2)
         if best is None or e < best[0]:
-            best = (e, rg, rl, rw)
-    e, rg, rl, rw = best
-    cx.knobs.update(rays_gain=rg, rays_count=RAYS_COUNT, rays_seed=seed, rays_angle=round(angle, 2),
+            best = (e, n, rg, rl, rw)
+    e, n, rg, rl, rw = best
+    score, seed, angle = seeds[n]
+    cx.knobs.update(rays_gain=rg, rays_count=n, rays_seed=seed, rays_angle=round(angle, 2),
                     rays_length=rl, rays_width=rw, rays_spread=360.0, rays_tint=[1.0, 1.0, 1.0])
     report['spikes'] = {'fitted': True, 'directions': targets, 'noise': float(noise), 'seed_score': score,
                         'wedge_err': float(e)}
@@ -602,7 +623,7 @@ def fit_shot(look_knobs, ref, base, cal, light, mask, fov, size, light_rgb, base
         # rays gain and length on the main spike wedges
         resid = ref - ghosts - scx.render('haze') - scx.render('starburst', rays_gain=0.0)
         a0 = report.get('spike_dirs') or []
-        K = WEDGE_R <= 200
+        K = (WEDGE_R >= WEDGE_WIDTH_R[0]) & (WEDGE_R <= WEDGE_FIT_R)
         refw = {a: wedge(resid, light, a) for a in a0}
         bestr = None
         for gm, lm in itertools.product((0.25, 0.5, 1, 2, 4, 8), (1.0, 1.5, 2.5, 4.0)):
