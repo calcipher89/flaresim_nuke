@@ -9,7 +9,7 @@ positive cylinder) and changes only physical things:
   attachment  power (both cylinders scaled together; the gap is re-solved so
               it stays afocal at the same squeeze), glass index (Abbe follows
               a crown-flint line), clear apertures, distance to the lens,
-              coating (0 or 1, tried separately)
+              coating (0 or 1, scored on the searched geometry)
   bends       optional curvature changes (+-BEND_MAX) of chosen surfaces of
               the taking lens; afterwards the taking lens is rescaled to its
               original focal length and the back focus re-solved, so the
@@ -17,11 +17,16 @@ positive cylinder) and changes only physical things:
 
 The stop of each frame comes from the reference (probe --light x,y,fnum).
 The optimiser is a small (1+8) evolution strategy: each generation writes
-8 variants and probes them in one flaresim_ghost_probe call (one thread per
-file).  The score is match_ref.score().  Nothing here changes the engine.
+8 variants and probes them in one flaresim_ghost_probe call.  By default it
+runs the quick search (fast probe: only the bright ghosts traced in full;
+a phase stops after PATIENCE generations without a gain of MIN_GAIN; the
+geometry is searched once and every coating scored on it).  --full-search
+is the original: every ghost traced in full, every generation, once per
+coating.  The final check always traces every ghost in full.  The score is
+match_ref.score().  Nothing here changes the engine.
 
     python3 refine.py MEASURED.json SPEC.json APL50 START.lens -o OUT.lens \
-        [--bends none|matched|all] [--gens 60]
+        [--bends none|matched|all] [--gens 30] [--full-search]
 """
 
 import argparse
@@ -37,13 +42,30 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import match_ref  # noqa: E402
 
-PROBE = os.environ.get('FLARESIM_GHOST_PROBE',
-                       os.path.join(HERE, '..', '..', 'build', 'flaresim_ghost_probe'))
+def _find_probe():
+    exe = 'flaresim_ghost_probe' + ('.exe' if os.name == 'nt' else '')
+    build = os.path.join(HERE, '..', '..', 'build')
+    for p in (os.path.join(build, exe), os.path.join(build, 'Release', exe)):
+        if os.path.exists(p):
+            return os.path.normpath(p)
+    return os.path.normpath(os.path.join(build, exe))
+
+
+PROBE = os.environ.get('FLARESIM_GHOST_PROBE') or _find_probe()
 BEND_MAX = 0.15     # curvature change, fraction of the original
 MAX_ATTACH_LEN = 2.5   # attachment length (front surface to lens) / focal length
 MAX_STOP_OPEN = 1.3    # the stop may open at most this much past the start file's
 PENALTY = 1000.0       # per plausibility problem: such a lens is never kept
 SA_PER_R = 0.65     # a curved surface's semi-aperture must stay under this x |R|
+PATIENCE = 6        # quick search: stop a phase after this many generations without an improvement of MIN_GAIN
+MIN_GAIN = 0.01     # (scores are ~1-30; one failed check costs 4)
+# Fast probe during the search: every ghost is estimated from its paraxial pupil
+# patch with a few real rays, then the 6 brightest and any within 30x of the
+# brightest are traced in full (the final check always traces every ghost in full).
+# On APL 50 and VL 55 variants this gives the same scores as the full trace.
+FAST_ARGS = ['--hybrid', '6', '--hybrid-fine', '5', '--hybrid-retry', '24', '--hybrid-gate', '100',
+             '--hybrid-full', '6', '--full-ratio', '30', '--hybrid-fallback', '0.5']
+FAST = True
 
 
 # ---------------------------------------------------------------------------
@@ -281,10 +303,10 @@ def describe(model, x, coating, rows):
 # ---------------------------------------------------------------------------
 # Evaluation
 # ---------------------------------------------------------------------------
-def probe(paths, ref, grid, coarse):
+def probe(paths, ref, grid, coarse, fast=False):
     cmd = [PROBE, '--fov', str(ref['fov']), '--aspect', str(ref['aspect']),
            '--grid', str(grid), '--coarse', str(coarse), '--top', '0'] + \
-        match_ref.ref_lights(ref) + paths
+        (FAST_ARGS if fast else []) + match_ref.ref_lights(ref) + paths
     out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
     return [json.loads(l) for l in out.splitlines() if l.strip()]
 
@@ -297,7 +319,7 @@ def evaluate(model, xs, coating, ref, tmp, grid=20, coarse=40):
         write(p, model.head, rows, 'candidate')
         paths.append(p)
         built.append(problems)
-    entries = probe(paths, ref, grid, coarse)
+    entries = probe(paths, ref, grid, coarse, fast=FAST)
     out = []
     for e, problems in zip(entries, built):
         if 'error' in e or not e.get('lights'):
@@ -307,24 +329,29 @@ def evaluate(model, xs, coating, ref, tmp, grid=20, coarse=40):
     return out
 
 
-def optimise(model, ref, coating, gens, lam=8, seed=1, log=None):
+def optimise(model, ref, coating, gens, lam=8, seed=1, log=None, patience=None):
     rnd = random.Random(seed)
     with tempfile.TemporaryDirectory() as tmp:
         x = model.clip(model.x0)
         best = evaluate(model, [x], coating, ref, tmp)[0][0]
         sigma = 1.0
+        stale = 0
         for g in range(gens):
             xs = [model.clip([v + sigma * s * rnd.gauss(0, 1) for v, s in zip(x, model.step)])
                   for _ in range(lam)]
             res = evaluate(model, xs, coating, ref, tmp)
             i = min(range(lam), key=lambda j: res[j][0])
-            if res[i][0] < best:
+            if res[i][0] < best - (MIN_GAIN if FAST else 0.0):
                 best, x = res[i][0], xs[i]
                 sigma = min(sigma * 1.5, 3.0)
+                stale = 0
             else:
                 sigma = max(sigma * 0.8, 0.05)
+                stale += 1
             if log:
                 log('  gen %2d  best %.2f  sigma %.2f' % (g, best, sigma))
+            if stale >= (patience or PATIENCE):
+                break
     return best, x
 
 
@@ -342,51 +369,70 @@ def matched_surfaces(model, ref, coating, x):
     return sorted(surf)
 
 
-def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
-    ap.add_argument('measured')
-    ap.add_argument('spec')
-    ap.add_argument('lens_key')
-    ap.add_argument('start')
-    ap.add_argument('-o', '--output', required=True)
-    ap.add_argument('--bends', choices=('none', 'matched', 'all'), default='matched')
-    ap.add_argument('--gens', type=int, default=50)
-    ap.add_argument('--coatings', default='0,1')
-    ap.add_argument('--seed', type=int, default=1)
-    ap.add_argument('--focal', type=float, default=0,
-                    help='scale the result to this focal length (mm); the flare at a '
-                         'given field of view does not change')
-    a = ap.parse_args(argv)
-    ref = match_ref.load_ref(a.measured, a.spec, a.lens_key)
-    log = lambda s: print(s, file=sys.stderr, flush=True)
+def refine(ref, start, quick=True, gens=None, bends='matched', coatings=(0, 1), seed=1, log=None):
+    """Refine START against ref.  Returns (score, model, x, coating).
+
+    quick (the default search): ghosts ranked with the cheap probe and only
+    the bright ones traced in full, a phase stops after PATIENCE generations
+    without improvement, and the geometry is searched once with the first
+    coating, then every coating is scored on it (coating changes how bright
+    the ghosts are, not where they land).
+    quick=False is the original 10-20 minute search: every ghost traced in
+    full, every generation run, the whole search repeated per coating."""
+    global FAST
+    FAST = quick
+    if gens is None:
+        gens = 30 if quick else 50
+    patience = PATIENCE if quick else gens + 1
     stops = sorted(set(f['fnum'] for f in ref['frames'] if f['fnum'] > 0))
     fmin = stops[0] if stops else 0.0
+    log = log or (lambda s: None)
 
-    best = None
-    for coating in [int(c) for c in a.coatings.split(',')]:
-        m = Model(a.start, fnum=fmin)
+    def search(coating):
+        m = Model(start, fnum=fmin)
         log('coating %d: attachment only' % coating)
-        s, x = optimise(m, ref, coating, a.gens, seed=a.seed, log=log)
-        if a.bends != 'none':
-            bends = (matched_surfaces(m, ref, coating, x) if a.bends == 'matched'
-                     else [i for i, r in enumerate(m.base) if r['r']])
-            if bends:
-                m2 = Model(a.start, bends, fnum=fmin)
-                m2.x0 = x[:4] + [0.0] * len(bends)
-                log('coating %d: + bends on surfaces %s' % (coating, [b + 4 for b in bends]))
-                s2, x2 = optimise(m2, ref, coating, a.gens, seed=a.seed + 1, log=log)
+        s, x = optimise(m, ref, coating, gens, seed=seed, log=log, patience=patience)
+        if bends != 'none':
+            bl = (matched_surfaces(m, ref, coating, x) if bends == 'matched'
+                  else [i for i, r in enumerate(m.base) if r['r']])
+            if bl:
+                m2 = Model(start, bl, fnum=fmin)
+                m2.x0 = x[:4] + [0.0] * len(bl)
+                log('coating %d: + bends on surfaces %s' % (coating, [b + 4 for b in bl]))
+                s2, x2 = optimise(m2, ref, coating, gens, seed=seed + 1, log=log, patience=patience)
                 if s2 < s:
                     m, s, x = m2, s2, x2
-        log('coating %d: score %.2f' % (coating, s))
-        if best is None or s < best[0]:
-            best = (s, m, x, coating)
+        return s, m, x
 
+    best = None
+    if quick:
+        _s, m, x = search(coatings[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            for c in coatings:
+                sc = evaluate(m, [x], c, ref, tmp)[0][0]
+                log('coating %d: score %.2f' % (c, sc))
+                if best is None or sc < best[0]:
+                    best = (sc, m, x, c)
+    else:
+        for c in coatings:
+            s, m, x = search(c)
+            log('coating %d: score %.2f' % (c, s))
+            if best is None or s < best[0]:
+                best = (s, m, x, c)
+    FAST = True
+    return best
+
+
+def save(ref, best, start, output, lens_key, measured_name, focal_mm=0.0, run=''):
+    """Write one .lens per reference stop and run the final check with the
+    full, accurate trace.  Returns (paths, description, check entry, problems)."""
     s, m, x, coating = best
+    stops = sorted(set(f['fnum'] for f in ref['frames'] if f['fnum'] > 0))
     rows, problems = m.build(x, coating)
     head = dict(m.head)
     f_file = float(head.get('focal_length', '0').split()[0] or 0)
-    if a.focal > 0 and f_file > 0:
-        g = a.focal / f_file
+    if focal_mm > 0 and f_file > 0:
+        g = focal_mm / f_file
         for r in rows:
             if r['r']:
                 r['r'] *= g
@@ -394,7 +440,7 @@ def main(argv=None):
                 r['ry'] *= g
             r['t'] *= g
             r['sa'] *= g
-        head['focal_length'] = '%g' % a.focal
+        head['focal_length'] = '%g' % focal_mm
     f_out = float(head.get('focal_length', '0').split()[0] or 0)
     desc = describe(m, x, coating, rows)
     length = sum(r['t'] for r in rows[:4])
@@ -405,24 +451,23 @@ def main(argv=None):
                                      'no problems' if not problems else '; '.join(problems)))
     import re
     name = re.sub(r'\b\d+(\.\d+)?mm\b', '%gmm' % f_out, head.get('name', 'lens')) if f_out else head.get('name', 'lens')
-    base_out = a.output[:-5] if a.output.endswith('.lens') else a.output
+    base_out = output[:-5] if output.endswith('.lens') else output
     outputs = []
     for N in (stops or [0]):
         r2 = [dict(r) for r in rows]
         if N:
             si = 4 + stop_index(rows[4:])
             r2[si]['sa'] = stop_for(rows[4:], N)
-        path = '%s_T%g.lens' % (base_out, N) if N else a.output
+        path = '%s_T%g.lens' % (base_out, N) if N else output
         h2 = dict(head)
-        h2['name'] = '%s (matched to %s%s)' % (name, a.lens_key, ', T%g' % N if N else '')
+        h2['name'] = '%s (matched to %s%s)' % (name, lens_key, ', T%g' % N if N else '')
         comment = ('%s\nRefined by tools/lens_match/refine.py against %s (%s).\n'
                    'Not a real prescription: a plausible lens whose stock FlareSim+ ghosts\n'
                    'land where the reference\'s do.  Stop baked at f/%g (the node has no\n'
                    'stop knob; use the file for the shot\'s stop).\n'
-                   'Start: %s\nRun: seed %d, gens %d, bends %s, coatings %s\n%s\n%s\nx = %s'
-                   % (h2['name'], a.lens_key, os.path.basename(a.measured), N,
-                      os.path.basename(a.start), a.seed, a.gens, a.bends, a.coatings,
-                      desc, a7, ', '.join('%.5g' % v for v in x)))
+                   'Start: %s\nRun: %s\n%s\n%s\nx = %s'
+                   % (h2['name'], lens_key, measured_name, N,
+                      os.path.basename(start), run, desc, a7, ', '.join('%.5g' % v for v in x)))
         write(path, h2, r2, comment)
         outputs.append(path)
     # Final check: each frame against the file for its own stop, no f-number
@@ -438,8 +483,38 @@ def main(argv=None):
         e = probe([path], sub, 32, 48)[0]
         for fi, L in zip(frames_by_stop[N], e['lights']):
             merged['lights'][fi] = L
+    return outputs, desc + '\n' + a7, merged, problems
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
+    ap.add_argument('measured')
+    ap.add_argument('spec')
+    ap.add_argument('lens_key')
+    ap.add_argument('start')
+    ap.add_argument('-o', '--output', required=True)
+    ap.add_argument('--bends', choices=('none', 'matched', 'all'), default='matched')
+    ap.add_argument('--gens', type=int, default=None,
+                    help='generations per phase (default 30 quick, 50 with --full-search)')
+    ap.add_argument('--coatings', default='0,1')
+    ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--full-search', action='store_true',
+                    help='the original slow search (every ghost traced in full, every generation, '
+                         'once per coating); the final check always traces in full')
+    ap.add_argument('--focal', type=float, default=0,
+                    help='scale the result to this focal length (mm); the flare at a '
+                         'given field of view does not change')
+    a = ap.parse_args(argv)
+    ref = match_ref.load_ref(a.measured, a.spec, a.lens_key)
+    log = lambda s: print(s, file=sys.stderr, flush=True)
+    coatings = [int(c) for c in a.coatings.split(',')]
+    best = refine(ref, a.start, quick=not a.full_search, gens=a.gens, bends=a.bends,
+                  coatings=coatings, seed=a.seed, log=log)
+    run = 'seed %d, gens %s, bends %s, coatings %s, %s search' % (
+        a.seed, a.gens or 'default', a.bends, a.coatings, 'full' if a.full_search else 'quick')
+    outputs, desc, merged, problems = save(ref, best, a.start, a.output, a.lens_key,
+                                           os.path.basename(a.measured), a.focal, run)
     print(desc)
-    print(a7)
     print('files: ' + ', '.join(os.path.basename(p) for p in outputs))
     print(match_ref.fmt_check(ref, merged))
     if problems:
