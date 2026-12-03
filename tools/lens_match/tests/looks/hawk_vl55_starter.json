@@ -1,0 +1,84 @@
+{
+ "flaresim_look_version": 1,
+ "name": "VL55 fitted look",
+ "description": "Fitted by tools/lens_match/fit_look.py on frame 123. Notes round 1: Haze Core Tint x1.6, Starburst Gain 60, Softness 0.005 (bigger bloom, visible spikes).",
+ "lens": "",
+ "knobs": {
+  "flare_gain": 0.8,
+  "aperture_blades": 6,
+  "aperture_rotation": 15,
+  "spectral_samples": 3,
+  "spectral_jitter": true,
+  "ghost_blur": 0.0012,
+  "ghost_blur_passes": 3,
+  "haze_enable": true,
+  "haze_gain": 0.08541,
+  "haze_radius": 0.18,
+  "starburst_enable": true,
+  "starburst_gain": 60,
+  "starburst_scale": 0.2,
+  "haze_shape": 0.6,
+  "haze_tint": [
+   0.766,
+   1.0,
+   2.139
+  ],
+  "haze_aspect": 2.0,
+  "starburst_reach": 1.2,
+  "res_independent": true,
+  "res_ref_width": 1920.0,
+  "starburst_fringe": 0.2,
+  "haze_core_tint": [
+   5.5520000000000005,
+   4.6688,
+   2.104
+  ],
+  "starburst_softness": 0.005,
+  "rays_gain": 1,
+  "rays_count": 4,
+  "rays_seed": 132353,
+  "rays_angle": 226.0,
+  "rays_spread": 360.0,
+  "rays_length": 0.06,
+  "rays_width": 2.5,
+  "ghost_overrides": "10-23 gain=0.05; 16-21 gain=0.131; 16-26 gain=0.164; 18-23 gain=0.104; 0-1 streak=118.5,0.2814,0.00184,2 streak_color=0.282,1.000,2.831 offset=0,10",
+  "starburst_tint": [
+   1.179,
+   1.0,
+   1.077
+  ],
+  "rays_tint": [
+   1.0,
+   1.0,
+   1.0
+  ],
+  "dirt_softness": 0.002,
+  "dirt_scatter": 0.0
+ },
+ "_per_frame": {
+  "129": {
+   "haze_gain": 0.06807,
+   "starburst_gain": 60,
+   "rays_gain": 0.25,
+   "rays_length": 0.24
+  },
+  "130": {
+   "haze_gain": 0.02586,
+   "starburst_gain": 60,
+   "rays_gain": 0.25,
+   "rays_length": 0.24
+  },
+  "131": {
+   "haze_gain": 0.06328,
+   "starburst_gain": 60,
+   "rays_gain": 0.5,
+   "rays_length": 0.15
+  },
+  "126": {
+   "haze_gain": 0.04122,
+   "starburst_gain": 60,
+   "rays_gain": 0.25,
+   "rays_length": 0.24
+  }
+ }
+}
