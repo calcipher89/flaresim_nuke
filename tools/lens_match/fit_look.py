@@ -63,6 +63,7 @@ CORE_R = np.array([4, 6, 9, 13, 18, 25, 35, 48, 64])
 WEDGE_R = np.array([30, 45, 65, 90, 115, 140, 170, 200])
 SPIKE_SIGMA = 4.0          # a spike direction must stand this many noise rms above the median
 RAYS_COUNT = 40
+CLIP_R_MAX = 15.0         # px: a bigger clipped core can't be told from the haze
 VEIL_PENALTY = 25.0       # weight of the rays' lift of the all-round veil
 MAX_CORE_TINT = 5.0       # Haze Core Tint above this is treated as a wrong Haze Shape
 
@@ -547,41 +548,100 @@ def fit_shot(look_knobs, ref, base, cal, light, mask, fov, size, light_rgb, base
     # A clipped core leaves too few rings to tell the core bloom from the haze: the
     # starburst then follows the haze.
     n_core = int(np.sum(~np.isnan(T[:8])))
+    # Clipped core: radius of a disc as big as the clipped pixels near the light.
+    clip_r = report.get('clip_r', 0.0)
+    core_ok = n_core >= 3 and clip_r <= CLIP_R_MAX
     for m in steps:
         hz = radial_bins(cx.render('haze', haze_radius=r0 * m), light, rmask, E)[:, 1]
         ok = ~np.isnan(T) & ~np.isnan(hz) & ~np.isnan(star) & (T > 0)
         wt = 1.0 / np.maximum(T[ok], 1e-4)
-        if n_core >= 3:
+        if core_ok:
             A = np.stack([hz[ok], star[ok]], 1) * wt[:, None]
-            x, _ = nnls(A, T[ok] * wt)
+            b = T[ok] * wt
+            x, _ = nnls(A, b)
+            err = float(np.mean((A @ x - b) ** 2))
         else:
-            A = (hz[ok] + star[ok])[:, None] * wt[:, None]
-            x1, _ = nnls(A, T[ok] * wt)
-            x = np.array([x1[0], x1[0]])
-        err = float(np.mean((A @ x - T[ok] * wt) ** 2))
+            # starburst fixed at the light's level, haze fitted on what is left
+            A = hz[ok][:, None] * wt[:, None]
+            b = (T[ok] - k_streak * star[ok]) * wt
+            x1, _ = nnls(A, b)
+            err = float(np.mean((A @ x1 - b) ** 2))
+            x = np.array([x1[0], np.nan])
         if best is None or err < best[0]:
             best = (err, m, x)
     err, m, x = best
     out['haze_gain'] = round(look_knobs.get('haze_gain', 0) * x[0], 5)
     if m != 1.0:
         out['haze_radius'] = round(r0 * m, 4)
-    out['starburst_gain'] = round(look_knobs.get('starburst_gain', 0) * x[1], 3)
+    # Without a measurable core the bloom follows the light's level (the streak's scale).
+    sb_scale = x[1] if np.isfinite(x[1]) else k_streak
+    out['starburst_gain'] = round(look_knobs.get('starburst_gain', 0) * sb_scale, 3)
+    # Haze colour per shot (the veil of a brighter, wider haze can be a different hue):
+    # per-channel gains at the chosen radius, with the core bloom held.
+    if has_off:
+        hzc = radial_bins(cx.render('haze', haze_radius=r0 * m), light, rmask, E)
+        Tc = radial_bins(target, light, rmask, E)
+        stc = radial_bins(cx.render('starburst', rays_gain=0.0), light, rmask, E) * sb_scale
+        okc = ~np.isnan(Tc).any(1) & ~np.isnan(hzc).any(1) & (Tc[:, 1] > 0) & (E[:-1] >= 35)
+        gains = []
+        for c in range(3):
+            wt = 1.0 / np.maximum(Tc[okc, c], 1e-4)
+            xc, _ = nnls((hzc[okc, c] * wt)[:, None], (Tc[okc, c] - stc[okc, c]) * wt)
+            gains.append(xc[0])
+        gains = np.array(gains)
+        if gains[1] > 0:
+            rel = gains / gains[1]
+            if np.max(np.abs(np.log(np.maximum(rel, 1e-3)))) > math.log(1.05):
+                base_tint = np.array(look_knobs.get('haze_tint', [1, 1, 1]), float)
+                out['haze_tint'] = [round(float(v), 3) for v in base_tint * rel]
+                out['haze_gain'] = round(look_knobs.get('haze_gain', 0) * gains[1], 5)
+    shot_k = dict(look_knobs)
+    shot_k.update(out)
+    scx = Ctx(ref, ghosts, light, mask, fov, size, light_rgb, shot_k)
     if rays_on:
-        # rays gain from the main spike wedges (amplitude ratio, median over radii <= 140 px)
-        resid = ref - ghosts - cx.render('haze', haze_gain=out['haze_gain'], haze_radius=r0 * m) \
-            - cx.render('starburst', starburst_gain=out['starburst_gain'], rays_gain=0.0)
+        # rays gain and length on the main spike wedges
+        resid = ref - ghosts - scx.render('haze') - scx.render('starburst', rays_gain=0.0)
         a0 = report.get('spike_dirs') or []
-        ratios = []
-        K = WEDGE_R <= 140
-        for a in a0:
-            ra, _ = wedge(resid, light, a)
-            oa, _ = wedge(rays_img, light, a)
-            good = K & (oa > 1e-4) & (ra > 0)
-            if good.any():
-                ratios.append(float(np.median(ra[good] / oa[good])))
-        if ratios:
-            out['rays_gain'] = round(look_knobs['rays_gain'] * float(np.median(ratios)), 3)
+        K = WEDGE_R <= 200
+        refw = {a: wedge(resid, light, a) for a in a0}
+        bestr = None
+        for gm, lm in itertools.product((0.25, 0.5, 1, 2, 4, 8), (1.0, 1.5, 2.5, 4.0)):
+            img = scx.render('starburst', rays_gain=look_knobs['rays_gain'] * gm,
+                             rays_length=look_knobs['rays_length'] * lm) \
+                - scx.render('starburst', rays_gain=0.0)
+            e = 0.0
+            for a in a0:
+                am, _ = wedge(img, light, a)
+                ra, _ = refw[a]
+                e += np.sum(np.log(np.maximum(am[K], 1e-3) / np.maximum(ra[K], 1e-2)) ** 2)
+            if bestr is None or e < bestr[0]:
+                bestr = (e, gm, lm)
+        if a0:
+            _, gm, lm = bestr
+            out['rays_gain'] = round(look_knobs['rays_gain'] * gm, 3)
+            if lm != 1.0:
+                out['rays_length'] = round(look_knobs['rays_length'] * lm, 4)
+            shot_k.update(out)
+            scx = Ctx(ref, ghosts, light, mask, fov, size, light_rgb, shot_k)
+    # The streak per shot (thickness / length / level change with the light), from this
+    # frame's own calibration render.
+    pair = report.get('streak_ghost')
+    if pair and cal is not None and has_off:
+        srep = {}
+        C = streak_calibration(base, cal, size)
+        text = fit_streak(scx, pair, srep, C * out.get('flare_gain', fg) / base_flare_gain)
+        if text:
+            # keep the look's streak colour: a bright shot's streak row is mostly clipped
+            ov = look_knobs.get('ghost_overrides', '')
+            old = [q.strip() for q in ov.split(';') if q.strip().startswith(pair + ' ')]
+            if old and 'streak_color=' in old[0]:
+                text = text.split(' streak_color=')[0] + ' streak_color=' + \
+                    old[0].split('streak_color=')[1].split()[0]
+            keep = [q.strip() for q in ov.split(';') if q.strip() and not q.strip().startswith(pair + ' ')]
+            out['ghost_overrides'] = '; '.join(keep + [text])
+        report['streak'] = srep.get('streak')
     report['shot'] = {'rel_rms': math.sqrt(err), 'haze_radius_x': m, 'streak_scale': k_streak,
+                      'clip_r': clip_r, 'core_fitted': bool(core_ok),
                       'core_rings': n_core, 'has_off': has_off}
     return out
 
@@ -696,10 +756,17 @@ def main(argv):
             ref, base, light, mask, has_off = load_frame(spec, a.lens, fr, a.base, measured)
             h, w = ref.shape[:2]
             cal = ml.load_exr(os.path.join(a.cal, 'c0_%d.exr' % fr), 'flare', size=(w, h)) if a.cal else None
-            rep = {'spike_dirs': report['spike_dirs']}
+            pat = spec['image_dir'].rstrip('/') + '/' + spec['pattern']
+            on = ml.load_png(pat % fr, spec.get('active'))
+            yy, xx = np.mgrid[:h, :w]
+            near = np.hypot(xx - light[0], yy - light[1]) < 200
+            clip_r = float(np.sqrt((near & (on.max(-1) >= 0.97)).sum() / np.pi))
+            rep = {'spike_dirs': report['spike_dirs'], 'clip_r': clip_r,
+                   'streak_ghost': fcfg.get('streak_ghost')}
             per[str(fr)] = fit_shot(knobs, ref, base, cal, light, mask, info['fov'], (w, h),
                                     fcfg.get('light_rgb', [1, 1, 1]), bfg, rep, has_off)
-            report.setdefault('shots', {})[str(fr)] = dict(rep['shot'], knobs=per[str(fr)], has_off=has_off)
+            report.setdefault('shots', {})[str(fr)] = dict(rep['shot'], knobs=per[str(fr)], has_off=has_off,
+                                                          streak=rep.get('streak'))
     json.dump(look, open(a.out, 'w', encoding='utf-8'), indent=2)
     rep = json.dumps(report, indent=1)
     if a.report:
