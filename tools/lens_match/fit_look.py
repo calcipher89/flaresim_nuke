@@ -72,10 +72,10 @@ RAYS_COUNT = 40
 RAYS_COUNTS = (4, 12, 40)   # rays counts tried by the spike fit
 CLIP_R_MAX = 15.0         # px: a bigger clipped core can't be told from the haze
 VEIL_PENALTY = 25.0       # weight of the rays' lift of the all-round veil
-ROUND_RINGS = ((30, 60), (60, 100))   # px: rings where the core bloom's roundness is checked
+ROUND_RINGS = ((30, 60), (60, 100), (100, 160))   # px: rings where the core bloom's roundness is checked
 ROUND_MIN = 0.15          # angular rms always allowed there (relative)
 ROUND_SLACK = 1.5         # x the reference's own angular rms
-MAX_STAR_TINT = 2.0       # Starburst Tint: largest channel over smallest
+MAX_STAR_TINT = 1.3       # Starburst Tint: largest channel over smallest
 MAX_HAZE_TINT = 3.0       # Haze Tint: largest channel over smallest
 MAX_CORE_TINT = 5.0       # Haze Core Tint above this is treated as a wrong Haze Shape
 
@@ -238,28 +238,33 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
     # reference's glow: a sharp bloom of a 6-blade iris reads as a hexagon or square.
     rr = np.hypot(*(np.mgrid[:h, :w][::-1] - np.array(cx.light)[:, None, None]))
 
-    def roundness(lum):
+    def ring_stats(lum, keep):
+        """Per ROUND_RINGS ring: (mean, angular std) of the 1-degree bin means."""
         out = []
         for r0, r1 in ROUND_RINGS:
-            m = mask & (rr >= r0) & (rr < r1)
+            m = keep & (rr >= r0) & (rr < r1)
             a = ang[m].astype(int) % 360
             n = np.bincount(a, None, 360)
             if (n == 0).sum() > 200:
-                out.append(np.nan)
+                out.append((np.nan, np.nan))
                 continue
             b = np.bincount(a, lum[m], 360)[n > 0] / n[n > 0]
-            out.append(float(b.std() / max(b.mean(), 1e-9)))
+            out.append((float(b.mean()), float(b.std())))
         return np.array(out)
-    allowed = np.maximum(ROUND_MIN, ROUND_SLACK * np.nan_to_num(roundness(target @ LUM), nan=ROUND_MIN))
-    stars = {}
-    for sc, ss in itertools.product([0.1, 0.15, 0.2, 0.25], [0.005, 0.01, 0.02, 0.03, 0.06, 0.1, 0.15]):
+    ref_rs = ring_stats(target @ LUM, mask)
+    ref_round = ref_rs[:, 1] / np.maximum(ref_rs[:, 0], 1e-9)
+    allowed = np.maximum(ROUND_MIN, ROUND_SLACK * np.nan_to_num(ref_round, nan=ROUND_MIN))
+    ring_mean = np.nan_to_num(ref_rs[:, 0], nan=np.inf)
+    full = np.ones((h, w), bool)
+    # key None = no starburst (the haze core carries the bloom)
+    stars = {None: (np.zeros((len(E) - 1, 3)), np.zeros(len(ROUND_RINGS)))}
+    # (softness is a box blur: above ~0.02 the bloom of a 6-blade iris reads as a square in Nuke)
+    for sc, ss in itertools.product([0.1, 0.15, 0.2, 0.25], [0.005, 0.01, 0.02]):
         img = cx.render('starburst', starburst_enable=True, starburst_gain=1.0, starburst_scale=sc,
                         starburst_softness=ss, starburst_tint=[1, 1, 1], rays_gain=0.0)
-        rs = roundness(img @ LUM)
-        if np.any(np.nan_to_num(rs) > allowed):
-            continue
-        stars[(sc, ss)] = radial_bins(img, cx.light, mask, E)
-    report['core_round'] = {'ref_allowed': [float(v) for v in allowed], 'kept': len(stars)}
+        sd = np.nan_to_num(ring_stats(img @ LUM, full)[:, 1])
+        stars[(sc, ss)] = (radial_bins(img, cx.light, mask, E), sd)
+    report['core_round'] = {'ref_allowed': [float(v) for v in allowed]}
     best = None
     radii = [0.05, 0.08, 0.12, 0.18, 0.27, 0.4, 0.6]
     for r, sh, a in itertools.product(radii, [0.3, 0.6, 0.85, 0.999], aspects):
@@ -267,7 +272,7 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
                   haze_tint=[1, 1, 1])
         H0 = radial_bins(cx.render('haze', haze_core_tint=[0, 0, 0], **hk), cx.light, mask, E)
         Hc = radial_bins(cx.render('haze', haze_core_tint=[1, 1, 1], **hk), cx.light, mask, E) - H0
-        for key, S in stars.items():
+        for key, (S, sd) in stars.items():
             coef, err = [], 0.0
             for c in range(3):
                 wt = 1.0 / np.maximum(T[ok, c], 1e-4)
@@ -290,9 +295,13 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
                 continue
             if coef[:, 0].max() > MAX_HAZE_TINT * max(coef[:, 0].min(), 1e-9):
                 continue
+            # the bloom's angular unevenness, at its fitted gain, against the reference glow
+            if np.any(float(LUM @ sb) * sd / ring_mean > allowed):
+                continue
             if best is None or err < best[0]:
                 best = (err, r, sh, a, key, coef)
-    err, r, sh, a, (sc, ss), coef = best
+    err, r, sh, a, key, coef = best
+    sc, ss = key if key is not None else (0.2, 0.01)
     g = max(coef[1, 0], 1e-9)
     tint = coef[:, 0] / g
     core = np.where(coef[:, 0] > 1e-9, coef[:, 1] / np.maximum(coef[:, 0], 1e-9), 0.0)
