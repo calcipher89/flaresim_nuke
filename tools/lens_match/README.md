@@ -79,20 +79,27 @@ python3 search.py measured.json spec.json APL50 -o APL50.lens --focal 50 --mode 
 - The probe is found at `build/flaresim_ghost_probe[.exe]` (or
   `build/Release/`), or set `FLARESIM_GHOST_PROBE`.
 - **Quick mode** (default):
-  1. Estimate every library lens: each ghost's pupil patch is found with a
-     paraxial trace, then measured with 4 x 4 real green rays, zoomed onto
-     the patch with 4 x 4 more (`--hybrid 4 --hybrid-fine 4 --hybrid-drop
-     --top 80`).  Ghosts with too few rays to trust are left out, and frames
-     with the same stop and a light within 1 % of frame width share a probe.
-  2. The best 60 (both coatings) are probed with the fast probe below and
-     scored; the best 12 are re-probed at refine quality.
+  1. Estimate every library lens on 3 of the reference's frames (chosen far
+     apart): each ghost's pupil patch is found with a paraxial trace, then
+     searched with 4 x 4 real green rays and measured with 8 x 8 on the
+     patch they find.  Ghosts whose paraxial energy is within 100x of the
+     lens's brightest get a closer look when that finds too little: the box
+     searched again with 8 x 8 and 16 x 16 rays, a few-ray patch re-measured
+     with 8 x 8 (`--hybrid 4 --hybrid-fine 8 --hybrid-retry 16 --hybrid-zoom 8
+     --hybrid-gate 100 --hybrid-drop --top 80`).  Ghosts still with too few
+     rays to trust are left out.
+  2. The best 60 (both coatings) are probed with the fast probe below on
+     every frame and scored; the best 12 are traced in full and ranked again.
   3. The best start (most passing observations, then score) is refined with
-     the fast probe: every ghost estimated as in 1, then the 6 brightest and
-     any within 30x of the brightest traced in full (`--hybrid 6
-     --hybrid-fine 5 --hybrid-full 6 --full-ratio 30`).  On APL 50 and VL 55
-     variants it gives the same scores as the full trace.  A phase stops
-     after 6 generations without a gain of 0.01, and the geometry is searched
-     once and both coatings scored on it.
+     the fast probe: every ghost estimated as in 1 (6 x 6 then 5 x 5 rays),
+     then the brightest not yet traced is traced in full, again and again,
+     until the 6 brightest are real and the rest under 1/30 of the brightest
+     (`--hybrid 6 --hybrid-fine 5 --hybrid-retry 24 --hybrid-gate 100
+     --hybrid-full 6 --full-ratio 30 --hybrid-fallback 0.5`; a lens whose
+     paraxial boxes miss more than half its ghosts, such as a fisheye, is
+     traced in full).  On APL 50 and VL 55 variants it gives the same scores
+     as the full trace.  A phase stops after 6 generations without a gain of
+     0.01, and the geometry is searched once and both coatings scored on it.
   4. The final check traces every ghost in full (grid 32), as before.
 - **Full mode** (`--mode full`) is the original search: every library lens
   with both coatings traced in full, shortlist 60, the best 4 refined with

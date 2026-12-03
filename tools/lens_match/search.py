@@ -53,6 +53,7 @@ import refine  # noqa: E402
 # ghosts are written (fainter ones can't change the score).
 QUICK_ARGS = ['--hybrid', '4', '--hybrid-fine', '8', '--hybrid-retry', '16', '--hybrid-zoom', '8', '--hybrid-gate', '100',
               '--hybrid-drop', '--top', '80']
+ESTIMATE_FRAMES = 3  # the estimate scores this many frames, chosen far apart (estimate_ref)
 KEEP = 60            # lenses that go from the estimate to the fast probe
 SHORTLIST = 12       # re-probed at higher quality before choosing starts
 # Full-mode settings: the original stage 3 recipe.
@@ -170,6 +171,34 @@ def probe_dedup(paths, ref, args):
     return out
 
 
+def estimate_ref(ref, n):
+    """The reference cut to n frames for the estimate: frames far apart
+    (light position, and a different stop counts as 0.05 of frame width
+    further) so the ghosts are seen moving; ties go to the frame with the
+    most observations.  The fast probe and everything after use every frame."""
+    frames = ref['frames']
+    if len(frames) <= n:
+        return ref
+    nobs = [sum(1 for obs in ref['labels'].values() for o in obs if o['fi'] == i) for i in range(len(frames))]
+
+    def dist(i, j):
+        a, b = frames[i], frames[j]
+        return math.hypot(a['light'][0] - b['light'][0], a['light'][1] - b['light'][1]) + \
+            (0.05 if a['fnum'] != b['fnum'] else 0.0)
+    keep = [max(range(len(frames)), key=lambda i: nobs[i])]
+    while len(keep) < n:
+        keep.append(max((i for i in range(len(frames)) if i not in keep),
+                        key=lambda i: (min(dist(i, j) for j in keep), nobs[i])))
+    keep.sort()
+    remap = {old: new for new, old in enumerate(keep)}
+    labels = {}
+    for lab, obs in ref['labels'].items():
+        sub = [dict(o, fi=remap[o['fi']]) for o in obs if o['fi'] in remap]
+        if sub:
+            labels[lab] = sub
+    return dict(ref, frames=[frames[i] for i in keep], labels=labels)
+
+
 def ranked(ref, entries, labels_only=False, score_only=False):
     """[(score, n_pass - 3 * bright extras, file)] best first."""
     res = []
@@ -233,10 +262,12 @@ def main(argv=None):
 
     t0 = time.time()
     if quick:
-        est = probe_dedup(lib[0], ref, QUICK_ARGS)
-        lb = ranked(ref, est, score_only=True)
+        eref = estimate_ref(ref, ESTIMATE_FRAMES)
+        est = probe_dedup(lib[0], eref, QUICK_ARGS)
+        lb = ranked(eref, est, score_only=True)
         keep = [r[2] for r in lb[:a.keep]]
-        log('library pass, estimate: %d lenses in %.1f s, best %d kept' % (len(lb), time.time() - t0, len(keep)))
+        log('library pass, estimate (frames %s): %d lenses in %.1f s, best %d kept'
+            % (' '.join(str(f['on']) for f in eref['frames']), len(lb), time.time() - t0, len(keep)))
         t1 = time.time()
         # The full trace of the survivors, both coatings (coating changes
         # how bright ghosts are, so it matters for the extra-ghost check).
