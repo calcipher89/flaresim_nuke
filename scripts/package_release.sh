@@ -70,7 +70,7 @@ for NV in $NUKE_VERSIONS; do
     if [[ -n "${EDITION}" ]]; then
         python3 "${REPO_DIR}/scripts/make_edition.py" "${EDITION}" "${REPO_DIR}/nuke" "${PKG}"
     else
-        cp "${REPO_DIR}/nuke/menu.py" "${REPO_DIR}/nuke/FlareSimPlus_LensBrowser.py" "${REPO_DIR}/nuke/FlareSimPlus_Looks.py" "${REPO_DIR}/nuke/FlareSimPlus_Header.py" "${REPO_DIR}/nuke/FlareSimPlus_SelfTest.py" "${REPO_DIR}/nuke/FlareSimPlus_Log.py" "${REPO_DIR}/nuke/FlareSimPlus_Convert.py" "${REPO_DIR}/nuke/FlareSimPlus_Preview.py" "${PKG}/"
+        cp "${REPO_DIR}/nuke/menu.py" "${REPO_DIR}/nuke/FlareSimPlus_LensBrowser.py" "${REPO_DIR}/nuke/FlareSimPlus_Looks.py" "${REPO_DIR}/nuke/FlareSimPlus_Header.py" "${REPO_DIR}/nuke/FlareSimPlus_SelfTest.py" "${REPO_DIR}/nuke/FlareSimPlus_Log.py" "${REPO_DIR}/nuke/FlareSimPlus_Convert.py" "${REPO_DIR}/nuke/FlareSimPlus_Preview.py" "${REPO_DIR}/nuke/FlareSimPlus_LensSearch.py" "${REPO_DIR}/nuke/FlareSimPlus_GhostMeasure.py" "${PKG}/"
     fi
     cp -r "${REPO_DIR}/nuke/icons" "${PKG}/"
     cp -r "${REPO_DIR}/looks" "${PKG}/"

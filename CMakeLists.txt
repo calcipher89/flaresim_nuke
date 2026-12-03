@@ -411,7 +411,7 @@ endforeach()
 install(TARGETS ${FLARESIM_TARGETS} flaresim_preview
     RUNTIME DESTINATION .
     LIBRARY DESTINATION .)
-set(FLARESIM_PY_MODULES LensBrowser Looks Header SelfTest Log Convert Preview)
+set(FLARESIM_PY_MODULES LensBrowser Looks Header SelfTest Log Convert Preview LensSearch GhostMeasure)
 if(FLARESIM_EDITION)
     # The Python files with the edition's names, regenerated on every build.
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
