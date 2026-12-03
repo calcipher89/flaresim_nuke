@@ -44,6 +44,7 @@
 //   --hybrid-mark  ghosts with fewer than 6 rays in the frame are flagged
 //                (valid < 0) instead of zoomed in on (the library estimate
 //                leaves them out); otherwise they get a second 8 x 8 pass.
+//   --hybrid-drop  as --hybrid-mark, but flagged ghosts are left out of the output.
 //   --hybrid-full K  then trace the K brightest ghosts (by the estimate), and
 //                any within --full-ratio R of the brightest, in full.
 //   --paraxial N, --prune R, --cheap N, --pupil-box: experiments kept for
@@ -85,7 +86,8 @@ int g_paraxial = 0;
 int g_hybrid = 0;
 int g_hybrid_full = 0;    // --hybrid-full K: then trace the K brightest (and those within --full-ratio) in full
 bool g_hybrid_exact = false;
-bool g_hybrid_mark = false;    // --hybrid-mark: flag few-ray ghosts (valid < 0) instead of re-measuring   // --hybrid-exact: re-measure few-ray ghosts with the full measure
+bool g_hybrid_mark = false;
+bool g_hybrid_mark_keep = true;   // --hybrid-drop: leave flagged ghosts out of the output entirely    // --hybrid-mark: flag few-ray ghosts (valid < 0) instead of re-measuring   // --hybrid-exact: re-measure few-ray ghosts with the full measure
 int g_hybrid_fine = 6;    // --hybrid-fine n: grid over the patch found         // --hybrid N: real rays on an N x N grid inside each ghost's paraxial pupil patch      // --paraxial N: first-order estimate of every ghost (N x N patch samples)
 bool g_pupil_box = false; // --pupil-box: search each ghost's pupil patch only where light reaches the stop
 std::atomic<long long> g_ns_filter{0}, g_ns_coarse{0}, g_ns_fine{0}, g_traces_coarse{0}, g_traces_fine{0};
@@ -719,6 +721,7 @@ int main(int argc, char** argv)
         else if (a == "--hybrid" && i + 1 < argc) g_hybrid = atoi(argv[++i]);
         else if (a == "--hybrid-exact") g_hybrid_exact = true;
         else if (a == "--hybrid-mark") g_hybrid_mark = true;
+        else if (a == "--hybrid-drop") g_hybrid_mark = true, g_hybrid_mark_keep = false;
         else if (a == "--hybrid-full" && i + 1 < argc) g_hybrid_full = atoi(argv[++i]);
         else if (a == "--hybrid-fine" && i + 1 < argc) g_hybrid_fine = atoi(argv[++i]);
         else if (a == "--prune" && i + 1 < argc) g_prune = (float)atof(argv[++i]);
@@ -930,7 +933,7 @@ int main(int argc, char** argv)
                 if (nok < 6 && g_hybrid_mark)
                 {
                     // Too few rays to trust its size: report it, flagged (valid < 0).
-                    if (got) { gf.valid = -std::max(gf.valid, 1e-6f); add(gf); }
+                    if (got && g_hybrid_mark_keep) { gf.valid = -std::max(gf.valid, 1e-6f); add(gf); }
                     continue;
                 }
                 if (nok < 6 && g_hybrid_exact)

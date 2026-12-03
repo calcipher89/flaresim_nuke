@@ -81,9 +81,9 @@ python3 search.py measured.json spec.json APL50 -o APL50.lens --focal 50 --mode 
 - **Quick mode** (default):
   1. Estimate every library lens: each ghost's pupil patch is found with a
      paraxial trace, then measured with 4 x 4 real green rays, zoomed onto
-     the patch with 4 x 4 more (`--hybrid 4 --hybrid-fine 4 --hybrid-mark`).
-     Ghosts with too few rays to trust are flagged and left out of the
-     estimate's score.
+     the patch with 4 x 4 more (`--hybrid 4 --hybrid-fine 4 --hybrid-drop
+     --top 80`).  Ghosts with too few rays to trust are left out, and frames
+     with the same stop and a light within 1 % of frame width share a probe.
   2. The best 60 (both coatings) are probed with the fast probe below and
      scored; the best 12 are re-probed at refine quality.
   3. The best start (most passing observations, then score) is refined with

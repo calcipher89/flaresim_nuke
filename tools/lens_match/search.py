@@ -48,8 +48,9 @@ import refine  # noqa: E402
 # Quick-mode settings (see the README for how they were chosen).
 # Library estimate: each ghost's pupil patch located paraxially, then 4 x 4
 # real green rays there, zoomed onto the patch with 4 x 4 more; ghosts with
-# too few rays to trust are flagged and left out of the estimate's score.
-QUICK_ARGS = ['--hybrid', '4', '--hybrid-fine', '4', '--hybrid-mark']
+# too few rays to trust are left out, and only each frame's 80 most visible
+# ghosts are written (fainter ones can't change the score).
+QUICK_ARGS = ['--hybrid', '4', '--hybrid-fine', '4', '--hybrid-drop', '--top', '80']
 KEEP = 60            # lenses that go from the estimate to the fast probe
 SHORTLIST = 12       # re-probed at higher quality before choosing starts
 # Full-mode settings: the original stage 3 recipe.
@@ -166,13 +167,15 @@ def probe_dedup(paths, ref, args):
     return out
 
 
-def ranked(ref, entries, labels_only=False):
+def ranked(ref, entries, labels_only=False, score_only=False):
     """[(score, n_pass - 3 * bright extras, file)] best first."""
     res = []
     for e in entries:
         if 'error' in e or not e.get('lights'):
             continue
-        if labels_only:
+        if score_only:
+            res.append((match_ref.score(ref, e), 0, e['file']))
+        elif labels_only:
             res.append((match_ref.score(ref, e, top=10 ** 6, labels_only=True), 0, e['file']))
         else:
             n_ok, _n, _rows, bad = match_ref.check(ref, e)
@@ -228,7 +231,7 @@ def main(argv=None):
     t0 = time.time()
     if quick:
         est = probe_dedup(lib[0], ref, QUICK_ARGS)
-        lb = ranked(ref, [trusted(e) for e in est])
+        lb = ranked(ref, est, score_only=True)
         keep = [r[2] for r in lb[:a.keep]]
         log('library pass, estimate: %d lenses in %.1f s, best %d kept' % (len(lb), time.time() - t0, len(keep)))
         t1 = time.time()
