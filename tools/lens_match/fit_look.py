@@ -408,36 +408,69 @@ def fit_spikes(cx, report, blocked=()):
                         'wedge_err': float(e)}
 
 
+def streak_profile(img, light, step=20, dmax=900, half=30):
+    """Streak along the light's row, both sides: distance, peak above the rows around it,
+    FWHM (px) and RGB on the streak row, every `step` px."""
+    lum = img @ LUM
+    h, w = lum.shape
+    lx, ly = light
+    yl = int(round(ly))
+    out = []
+    if yl - half < 0 or yl + half + 1 > h:
+        return out
+    for d in range(40, dmax + 1, step):
+        for sg in (-1, 1):
+            x = int(round(lx + sg * d))
+            if x - 5 < 0 or x + 6 > w:
+                continue
+            col = lum[yl - half:yl + half + 1, x - 5:x + 6].mean(1)
+            bg = float(np.median(np.r_[col[:15], col[-15:]]))
+            pk = col - bg
+            i = int(np.argmax(pk[half - 12:half + 13])) + half - 12   # the streak sits near the light row
+            fw = int((pk > pk[i] / 2).sum()) if pk[i] > 0 else 0
+            rgb = img[yl - half + i, x - 5:x + 6].mean(0)
+            out.append((d, float(pk[i]), fw, rgb))
+    return out
+
+
 def fit_streak(cx, pair, report, calib=None):
     """Thickness / length / colour of the light row's streak -> ghost override text."""
     resid = cx.ref - cx.base - cx.render('haze') - cx.render('starburst')
-    feat = ml.features(resid, cx.light, cx.mask)['streak']
-    pts = [(np.mean(f['band']), f['peak'], f['fwhm'], f['rgb']) for f in feat
-           if f.get('peak') is not None and f['peak'] > 0]
-    if len(pts) < 3 or not pair:
-        report['streak'] = {'fitted': False, 'why': 'no streak ghost in spec' if not pair else 'streak too faint'}
+    prof = streak_profile(resid, cx.light)
+    if not pair or len(prof) < 6:
+        report['streak'] = {'fitted': False, 'why': 'no streak ghost in spec' if not pair else 'light too near the edge'}
         return None
-    d = np.array([p[0] for p in pts])
-    pk = np.array([p[1] for p in pts])
-    # fall-off: peak ~ exp(-(d / L)^(edge/2)); with edge 16 the bar is flat then drops:
-    # take L as the distance where the peak falls to 1/e of its inner value
-    inner = pk[np.argsort(d)][:2].mean()
-    order = np.argsort(d)
-    L = float(d[order][-1])
-    for di, pi in zip(d[order], pk[order]):
-        if pi < inner / math.e:
-            L = float(di)
+    # both sides together: median per distance
+    ds = sorted(set(p[0] for p in prof))
+    pk_d = np.array([np.median([p[1] for p in prof if p[0] == d]) for d in ds])
+    top = pk_d.max()
+    plateau = pk_d >= top / 2
+    inner = float(np.median(pk_d[plateau]))
+    if inner < 5 * np.median(np.abs(pk_d[-5:])) and inner < 0.01:
+        report['streak'] = {'fitted': False, 'why': 'streak too faint'}
+        return None
+    last = int(np.nonzero(plateau)[0].max())
+    L = float(ds[-1])
+    for j in range(last, len(ds)):
+        if pk_d[j] < inner / math.e:
+            # interpolate the 1/e crossing
+            d0, d1, v0, v1 = ds[j - 1], ds[j], pk_d[j - 1], pk_d[j]
+            L = float(d0 + (v0 - inner / math.e) / max(v0 - v1, 1e-9) * (d1 - d0))
             break
+    pts = [p for p in prof if p[0] in [d for d, pl in zip(ds, plateau) if pl]]
     fwhm = float(np.median([p[2] for p in pts]))
-    sigma_px = max(fwhm / 2.355, 0.5)
+    # ghost_streaks.cpp: with edge 16 the bar is flat-topped across (FWHM ~ 2.04 sigma) and
+    # along it falls to 1/e at `length`; both are fractions of the diagonal.
+    sigma_px = max(fwhm / 2.04, 0.5)
     diag = math.hypot(*cx.size)
     rgb = np.median(np.array([p[3] for p in pts]), 0)
     col = rgb / max(rgb[1], 1e-9)
-    length = round(L / cx.size[0], 4)
+    length = round(L / diag, 4)
     thick = round(sigma_px / diag, 5)
     if calib:
-        # calib: peak of a streak with g=1 at this length/thickness, from one Nuke render
-        g = inner / calib
+        # calib = peak x length_px x sigma_px of a streak with g = 1 (one Nuke render): the
+        # streak keeps the ghost's light, so peak is proportional to g / (length x sigma).
+        g = inner * (length * diag) * max(thick * diag, 0.5) / calib
         flag = 'calibrated'
     else:
         g = 1.0
@@ -449,7 +482,123 @@ def fit_streak(cx, pair, report, calib=None):
     return text
 
 
+# ---------------------------------------------------------------- per shot
+
+SHOT_RADIUS_STEPS = (1.0, 1.5, 2.5, 4.0)   # Haze Radius tried per shot, x the look's
+
+
+def streak_inner(img, light):
+    """Plateau level of the light-row streak (median of the points above half its max)."""
+    prof = streak_profile(img, light)
+    if not prof:
+        return None
+    ds = sorted(set(p[0] for p in prof))
+    pk = np.array([np.median([p[1] for p in prof if p[0] == d]) for d in ds])
+    if pk.max() <= 0:
+        return None
+    return float(np.median(pk[pk >= pk.max() / 2]))
+
+
+def fit_shot(look_knobs, ref, base, cal, light, mask, fov, size, light_rgb, base_flare_gain, report,
+             has_off=True):
+    """Per-shot knobs on top of a look: flare_gain, haze_gain, haze_radius, starburst_gain,
+    rays_gain (the per-shot list agreed for fit_look).  Everything except the haze radius is
+    linear, so: flare gain from the streak's level (the streak is a ghost: it scales with
+    flare_gain), then NNLS of haze / core / rays gains on the rings, per haze radius."""
+    cx = Ctx(ref, base, light, mask, fov, size, light_rgb, look_knobs)
+    out = {}
+    # 1. flare gain from the streak (the look's streak scaled from the calibration render)
+    fg = look_knobs.get('flare_gain', base_flare_gain)
+    k_streak = 1.0
+    if cal is not None:
+        ref_in = streak_inner(ref - base, light)
+        pred_in = None
+        ov = look_knobs.get('ghost_overrides', '')
+        for part in ov.split(';'):
+            part = part.strip()
+            if ' streak=' in part:
+                v = [float(x) for x in part.split(' streak=')[1].split()[0].split(',')]
+                g, l, t = v[0], v[1], v[2]
+                diag = math.hypot(*size)
+                C = streak_calibration(base, cal, size)
+                pred_in = g * C / ((l * diag) * max(t * diag, 0.5)) * fg / base_flare_gain
+        if ref_in and pred_in:
+            k_streak = ref_in / pred_in
+            out['flare_gain'] = round(fg * k_streak, 3)
+    ghosts = base * (out.get('flare_gain', fg) / base_flare_gain)
+    # 2. haze / core / rays gains on the rings (+ the spike wedges)
+    target = ref - ghosts
+    h, w = target.shape[:2]
+    yy = np.mgrid[:h, :w][0]
+    rmask = mask & (np.abs(yy - light[1]) > 8)
+    E = JOINT_EDGES
+    T = radial_bins(target, light, rmask, E)[:, 1]
+    star = radial_bins(cx.render('starburst', rays_gain=0.0), light, rmask, E)[:, 1]
+    rays_on = look_knobs.get('rays_gain', 0) > 0
+    if rays_on:
+        rays_img = cx.render('starburst') - cx.render('starburst', rays_gain=0.0)
+    best = None
+    r0 = look_knobs.get('haze_radius', 0.15)
+    # Without a light-off plate the outer rings hold the scene: keep the look's radius and
+    # use the rings near the light only.
+    steps = SHOT_RADIUS_STEPS if has_off else (1.0,)
+    if not has_off:
+        T = np.where(E[:-1] < 155, T, np.nan)
+    # A clipped core leaves too few rings to tell the core bloom from the haze: the
+    # starburst then follows the haze.
+    n_core = int(np.sum(~np.isnan(T[:8])))
+    for m in steps:
+        hz = radial_bins(cx.render('haze', haze_radius=r0 * m), light, rmask, E)[:, 1]
+        ok = ~np.isnan(T) & ~np.isnan(hz) & ~np.isnan(star) & (T > 0)
+        wt = 1.0 / np.maximum(T[ok], 1e-4)
+        if n_core >= 3:
+            A = np.stack([hz[ok], star[ok]], 1) * wt[:, None]
+            x, _ = nnls(A, T[ok] * wt)
+        else:
+            A = (hz[ok] + star[ok])[:, None] * wt[:, None]
+            x1, _ = nnls(A, T[ok] * wt)
+            x = np.array([x1[0], x1[0]])
+        err = float(np.mean((A @ x - T[ok] * wt) ** 2))
+        if best is None or err < best[0]:
+            best = (err, m, x)
+    err, m, x = best
+    out['haze_gain'] = round(look_knobs.get('haze_gain', 0) * x[0], 5)
+    if m != 1.0:
+        out['haze_radius'] = round(r0 * m, 4)
+    out['starburst_gain'] = round(look_knobs.get('starburst_gain', 0) * x[1], 3)
+    if rays_on:
+        # rays gain from the main spike wedges (amplitude ratio, median over radii <= 140 px)
+        resid = ref - ghosts - cx.render('haze', haze_gain=out['haze_gain'], haze_radius=r0 * m) \
+            - cx.render('starburst', starburst_gain=out['starburst_gain'], rays_gain=0.0)
+        a0 = report.get('spike_dirs') or []
+        ratios = []
+        K = WEDGE_R <= 140
+        for a in a0:
+            ra, _ = wedge(resid, light, a)
+            oa, _ = wedge(rays_img, light, a)
+            good = K & (oa > 1e-4) & (ra > 0)
+            if good.any():
+                ratios.append(float(np.median(ra[good] / oa[good])))
+        if ratios:
+            out['rays_gain'] = round(look_knobs['rays_gain'] * float(np.median(ratios)), 3)
+    report['shot'] = {'rel_rms': math.sqrt(err), 'haze_radius_x': m, 'streak_scale': k_streak,
+                      'core_rings': n_core, 'has_off': has_off}
+    return out
+
 # ---------------------------------------------------------------- main
+
+CAL_STREAK = (1.0, 0.15, 0.001)   # g, length, thickness of the calibration render's streak
+
+
+def streak_calibration(base, cal, size):
+    """peak x length_px x sigma_px per unit gain, from a render with the streak ghost's
+    override 'streak=1,0.15,0.001,16' (cal) and the same render without it (base)."""
+    d = (cal - base) @ LUM
+    peak = float(np.percentile(d, 99.995))
+    diag = math.hypot(*size)
+    g, l, t = CAL_STREAK
+    return peak * (l * diag) * max(t * diag, 0.5) / g
+
 
 def load_frame(spec, lens, fr, base_dir, measured):
     img, light, mask, has_off = ml.reference(spec, fr)
@@ -468,7 +617,7 @@ def load_frame(spec, lens, fr, base_dir, measured):
     return img, base, light, mask, has_off
 
 
-def fit(spec, lens, base_dir, start, measured=None, frame=None):
+def fit(spec, lens, base_dir, start, measured=None, frame=None, cal_dir=None):
     info = spec['lenses'][lens]
     fcfg = info.get('fit', {})
     fr = frame or fcfg.get('base') or info['frames'][0]
@@ -492,7 +641,13 @@ def fit(spec, lens, base_dir, start, measured=None, frame=None):
     peaks, _, _ = detect_spikes(ref - base, light)
     fit_haze_core(cx, fcfg.get('haze_aspect', [1.0, 1.5, 2.0]), peaks, report)
     fit_spikes(cx, report, blocked=tuple(fcfg.get('block_spikes', [])))
-    text = fit_streak(cx, fcfg.get('streak_ghost'), report, fcfg.get('streak_calib'))
+    calib = fcfg.get('streak_calib')
+    if cal_dir:
+        path = os.path.join(cal_dir, 'c0_%d.exr' % fr)
+        cal = ml.load_exr(path, 'flare', size=(w, h))
+        calib = streak_calibration(base, cal, (w, h))
+        report['streak_calib'] = calib
+    text = fit_streak(cx, fcfg.get('streak_ghost'), report, calib)
     if text:
         old = cx.knobs.get('ghost_overrides', '').strip()
         keep = [p.strip() for p in old.split(';') if p.strip() and not p.strip().startswith(fcfg['streak_ghost'] + ' ')]
@@ -508,6 +663,10 @@ def main(argv):
     ap.add_argument('--start', help='look JSON to start from (lens traits, ghost overrides)')
     ap.add_argument('--measured', help='measure_ref.py output (exact light positions)')
     ap.add_argument('--frame', type=int)
+    ap.add_argument('--cal', help='folder with c0_<frame>.exr renders with the streak ghost at '
+                                  'streak=1,0.15,0.001,16 (streak gain calibration)')
+    ap.add_argument('--shots', default='', help='frames to fit per-shot knobs for, e.g. 48,58,45,70')
+    ap.add_argument('--look', help='skip the base-shot fit: take this look and only fit --shots')
     ap.add_argument('-o', '--out', default='fitted_look.json')
     ap.add_argument('--report', default=None)
     a = ap.parse_args(argv)
@@ -516,12 +675,31 @@ def main(argv):
     measured = None
     if a.measured:
         measured = {m['on']: m['light_px'] for m in json.load(open(a.measured, encoding='utf-8'))}
-    knobs, report = fit(spec, a.lens, a.base, start, measured, a.frame)
-    look = dict(start)
-    look.update({'flaresim_look_version': 1, 'name': '%s fitted look' % a.lens,
-                 'description': 'Fitted by tools/lens_match/fit_look.py on frame %d.' % report['frame'],
-                 'knobs': knobs})
-    look.pop('_per_frame', None)
+    if a.look:
+        look = json.load(open(a.look, encoding='utf-8'))
+        knobs = look['knobs']
+        report = json.load(open(a.report, encoding='utf-8')) if a.report and os.path.exists(a.report) else {}
+    else:
+        knobs, report = fit(spec, a.lens, a.base, start, measured, a.frame, a.cal)
+        look = dict(start)
+        look.update({'flaresim_look_version': 1, 'name': '%s fitted look' % a.lens,
+                     'description': 'Fitted by tools/lens_match/fit_look.py on frame %d.' % report['frame'],
+                     'knobs': knobs})
+        look.pop('_per_frame', None)
+    if a.shots:
+        info = spec['lenses'][a.lens]
+        fcfg = info.get('fit', {})
+        bfg = start.get('knobs', {}).get('flare_gain', knobs.get('flare_gain', 1.0))
+        report['spike_dirs'] = report.get('spikes', {}).get('directions', [])
+        per = look.setdefault('_per_frame', {})
+        for fr in [int(v) for v in a.shots.split(',')]:
+            ref, base, light, mask, has_off = load_frame(spec, a.lens, fr, a.base, measured)
+            h, w = ref.shape[:2]
+            cal = ml.load_exr(os.path.join(a.cal, 'c0_%d.exr' % fr), 'flare', size=(w, h)) if a.cal else None
+            rep = {'spike_dirs': report['spike_dirs']}
+            per[str(fr)] = fit_shot(knobs, ref, base, cal, light, mask, info['fov'], (w, h),
+                                    fcfg.get('light_rgb', [1, 1, 1]), bfg, rep, has_off)
+            report.setdefault('shots', {})[str(fr)] = dict(rep['shot'], knobs=per[str(fr)], has_off=has_off)
     json.dump(look, open(a.out, 'w', encoding='utf-8'), indent=2)
     rep = json.dumps(report, indent=1)
     if a.report:
