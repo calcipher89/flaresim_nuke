@@ -246,18 +246,62 @@ def _solve3(m, v):
 # ---------------------------------------------------------------------------
 # The light
 # ---------------------------------------------------------------------------
-def find_light(img, hint=None, r=None):
+def _clip_threshold(peak):
+    """Clipped display values reach ~1; an HDR plate: the top 5 % of the peak."""
+    return 0.97 if peak <= 1.5 else 0.95 * peak
+
+
+def locate_light(img, area=None, off=None):
+    """Rough centre (x, y) of the light with no hint: the biggest compact
+    blob of clipped pixels in the picture area (a practical lamp or a
+    reflection is smaller, a streak is thin).  With a light-off image, only
+    pixels that are dark there count: the light is what the light-off frame
+    doesn't have."""
+    W, H = img.w, img.h
+    ax0, ay0, ax1, ay1 = area or (0, 0, W - 1, H - 1)
+    mc = img.maxc()
+    moff = off.maxc() if off is not None else None
+    peak = max(max(mc[y * W + ax0:y * W + ax1 + 1]) for y in range(ay0, ay1 + 1))
+    if peak <= 0:
+        return None
+    thr = _clip_threshold(peak)
+    rows = []
+    for y in range(ay0, ay1 + 1):
+        o = y * W
+        row = mc[o + ax0:o + ax1 + 1]
+        if moff is None:
+            rows.append([v >= thr for v in row])
+        else:
+            ro = moff[o + ax0:o + ax1 + 1]
+            rows.append([v >= thr and u < 0.5 * thr for v, u in zip(row, ro)])
+    best, best_score = None, -1.0
+    for comp in _components(rows):
+        n = len(comp)
+        xs = [p[0] for p in comp]
+        ys = [p[1] for p in comp]
+        span = max(max(xs) - min(xs) + 1, max(ys) - min(ys) + 1)
+        score = n * min(1.0, 1.27 * n / float(span * span))   # big and round
+        if score > best_score:
+            best, best_score = comp, score
+    if best is None:
+        if off is not None:          # nothing new and clipped: fall back to the brightest blob
+            return locate_light(img, area)
+        return None
+    return (sum(p[0] for p in best) / float(len(best)) + ax0, sum(p[1] for p in best) / float(len(best)) + ay0)
+
+
+def find_light(img, hint=None, r=None, area=None, off=None):
     """Centre of the clipped blob nearest the hint (the light's disc, not an
-    attached streak), as measure_ref.find_light.  With no hint, the
-    brightest pixel of the frame is the hint.  Returns (x, y, n_pixels) in
-    pixels, or None."""
+    attached streak), as measure_ref.find_light.  With no hint, the hint is
+    locate_light(img, area, off).  Returns (x, y, n_pixels) in pixels, or None."""
     W, H = img.w, img.h
     if r is None:
         r = max(20, int(round(80 * W / 1920.0)))
     mc = img.maxc()
     if hint is None:
-        i = max(range(len(mc)), key=mc.__getitem__)
-        hint = (i % W, i // W)
+        hint = locate_light(img, area, off)
+        if hint is None:
+            return None
     x, y = int(hint[0]), int(hint[1])
     y0, y1 = max(0, y - r), min(H, y + r + 1)
     x0, x1 = max(0, x - r), min(W, x + r + 1)
@@ -289,6 +333,46 @@ def find_light(img, hint=None, r=None):
     keep = [(px, py) for px, py in zip(xs, ys) if abs(px - xc) <= hgt]
     return (sum(p[0] for p in keep) / float(len(keep)) + x0,
             sum(p[1] for p in keep) / float(len(keep)) + y0, len(keep))
+
+
+def detect_picture_area(img):
+    """Picture area inside letterbox / pillarbox bars: [x0, y0, x1, y1]
+    pixels, inclusive.  Rows (columns) belong to the picture while their
+    mean brightness is at least a fifth of the middle rows' median, walking
+    out from the centre; a few dark rows inside the picture don't end it."""
+    W, H = img.w, img.h
+    lum = img.lum()
+    rows = [sum(lum[y * W:(y + 1) * W]) / W for y in range(H)]
+    cols = [0.0] * W
+    for y in range(H):
+        row = lum[y * W:(y + 1) * W]
+        for x in range(W):
+            cols[x] += row[x]
+    cols = [c / H for c in cols]
+
+    def extent(m):
+        n = len(m)
+        mid = sorted(m[n // 4:3 * n // 4])
+        ref = mid[len(mid) // 2] if mid else 0.0
+        if ref <= 0:
+            return 0, n - 1
+        thr = 0.2 * ref
+        ends = []
+        for step in (-1, 1):
+            i, last, gap = n // 2, n // 2, 0
+            while 0 <= i < n:
+                if m[i] >= thr:
+                    last, gap = i, 0
+                else:
+                    gap += 1
+                    if gap > max(3, n // 200):
+                        break
+                i += step
+            ends.append(last)
+        return ends[0], ends[1]
+    y0, y1 = extent(rows)
+    x0, x1 = extent(cols)
+    return [x0, y0, x1, y1]
 
 
 # ---------------------------------------------------------------------------

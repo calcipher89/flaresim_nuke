@@ -542,7 +542,7 @@ def linked_flaresim(node):
 # Pixels from Nuke
 # ---------------------------------------------------------------------------
 def render_frame(node, which, frame, path):
-    """Input `which` (0 Ref, 1 LightOff) at frame -> uncompressed half EXR -> gm.Image."""
+    """Input `which` (0 Ref, 1 LightOff) at frame -> uncompressed float EXR -> gm.Image."""
     src = node.input(which)
     if src is None:
         raise SearchError('The %s input is not connected.' % ('Ref' if which == 0 else 'LightOff'))
@@ -552,7 +552,7 @@ def render_frame(node, which, frame, path):
         try:
             w['file'].setValue(path.replace('\\', '/'))
             w['file_type'].setValue('exr')
-            w['datatype'].setValue('16 bit half')
+            w['datatype'].setValue('32 bit float')
             w['compression'].setValue('none')
             w['channels'].setValue('rgb')
             if 'raw' in w.knobs():
@@ -609,6 +609,7 @@ class _Progress:
 def load_frames(node, frames, progress=None):
     """{frame: (light-on minus light-off image, light (x, y, n) in pixels)}."""
     offs = off_frame_for(node, frames)
+    area = picture_area(node)
     tmp = os.path.join(node_dir(node), 'pixels')
     os.makedirs(tmp, exist_ok=True)
     out = {}
@@ -622,7 +623,7 @@ def load_frames(node, frames, progress=None):
             if offs[f] not in off_cache:   # one light-off frame is often shared
                 off_cache[offs[f]] = render_frame(node, 1, offs[f], os.path.join(tmp, 'off_%d.exr' % offs[f]))
             off = off_cache[offs[f]]
-        L = gm.find_light(on)
+        L = gm.find_light(on, area=area, off=off)
         if L is None:
             raise SearchError('No light found on frame %d (the frame is black).' % f)
         out[f] = (on.minus(off), L)
@@ -632,15 +633,8 @@ def load_frames(node, frames, progress=None):
 def detect_letterbox(node):
     frames = ref_frames(node)
     img = render_frame(node, 0, frames[0], os.path.join(node_dir(node), 'pixels', 'lb.exr'))
-    W, H = img.w, img.h
-    lum = img.lum()
-    rows = [max(lum[y * W:(y + 1) * W]) for y in range(H)]
-    cols = [max(lum[x::W]) for x in range(W)]
-    thr = 1e-3
-    y0 = next((y for y in range(H) if rows[y] > thr), 0)
-    y1 = next((y for y in range(H - 1, -1, -1) if rows[y] > thr), H - 1)
-    x0 = next((x for x in range(W) if cols[x] > thr), 0)
-    x1 = next((x for x in range(W - 1, -1, -1) if cols[x] > thr), W - 1)
+    H = img.h
+    x0, y0, x1, y1 = gm.detect_picture_area(img)
     node['picture_area'].setValue([x0, H - y1 - 1, x1 + 1, H - y0])
 
 
@@ -777,11 +771,15 @@ def draw_overlay(node):
     W, H = fmt.width(), fmt.height()
     area = meas['area']
     aw = area[2] - area[0] + 1
-    d = os.path.join(node_dir(node), 'overlay')
-    os.makedirs(d, exist_ok=True)
-    for fn in os.listdir(d):
-        if fn.endswith('.png'):
-            os.remove(os.path.join(d, fn))
+    # A new folder each time: the Overlay Read holds the previous files open
+    # (Windows won't delete or overwrite them); older folders go when they can.
+    top = os.path.join(node_dir(node), 'overlay')
+    os.makedirs(top, exist_ok=True)
+    d = os.path.join(top, 'v%s' % datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+    os.makedirs(d)
+    for old in os.listdir(top):
+        if old != os.path.basename(d):
+            shutil.rmtree(os.path.join(top, old), ignore_errors=True)
     t = max(2, int(round(W / 960.0)))
     sc = max(2, int(round(W / 640.0)))
     for fr in meas['frames']:

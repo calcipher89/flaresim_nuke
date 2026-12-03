@@ -129,7 +129,9 @@ def main():
         lx, ly, n = gm.find_light(on, fr['light'])
         check('frame %d light' % fr['on'], abs(lx - rec['light_px'][0]) < 1e-3 and abs(ly - rec['light_px'][1]) < 1e-3
               and n == rec['light_sat_px'], '(%.2f, %.2f) vs (%.2f, %.2f)' % (lx, ly, *rec['light_px']))
-        L2 = gm.find_light(on)          # no hint: the brightest pixel
+        pa = gm.detect_picture_area(on)
+        check('frame %d picture area' % fr['on'], pa == ACTIVE, '%s' % pa)
+        L2 = gm.find_light(on, area=ACTIVE, off=offi)          # no hint
         check('frame %d light without a hint' % fr['on'], math.hypot(L2[0] - lx, L2[1] - ly) < 0.5)
         for gid, box in fr['ghosts'].items():
             shape = 'oval' if fr['shape'].get(gid) == 'oval' else 'auto'
