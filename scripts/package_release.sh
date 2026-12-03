@@ -77,6 +77,16 @@ for NV in $NUKE_VERSIONS; do
     cp -r "${REPO_DIR}/lenses/lens_files" "${REPO_DIR}/lenses/anamorphic" "${PKG}/lenses/"
     cp "${REPO_DIR}"/lenses/*.lens "${REPO_DIR}"/lenses/convert_*.py "${REPO_DIR}"/lenses/make_anamorphic.py "${PKG}/lenses/"
     cp "${REPO_DIR}/LICENSE" "${PKG}/"
+    # Lens Search: probe + search scripts in lens_match/ (see CMakeLists install rules).
+    PROBE="${SRC}/flaresim_ghost_probe"
+    [[ "${EXT}" == "dll" ]] && PROBE="${PROBE}.exe"
+    if [[ -f "${PROBE}" ]]; then
+        mkdir -p "${PKG}/lens_match"
+        cp "${PROBE}" "${PKG}/lens_match/"
+        cp "${REPO_DIR}"/tools/lens_match/{search,refine,match_ref,lens_match}.py "${REPO_DIR}/lenses/make_anamorphic.py" "${PKG}/lens_match/"
+    else
+        echo "  Nuke ${NV}: flaresim_ghost_probe not found — Lens Search will be off."
+    fi
 
     ZIP="${OUT_DIR}/${PKG_NAME}_v${VERSION}_Nuke${NV}_${OS}.zip"
     rm -f "${ZIP}"

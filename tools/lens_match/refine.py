@@ -45,7 +45,8 @@ import match_ref  # noqa: E402
 def _find_probe():
     exe = 'flaresim_ghost_probe' + ('.exe' if os.name == 'nt' else '')
     build = os.path.join(HERE, '..', '..', 'build')
-    for p in (os.path.join(build, exe), os.path.join(build, 'Release', exe)):
+    # Installed next to the plugin, the probe sits beside the scripts.
+    for p in (os.path.join(HERE, exe), os.path.join(build, exe), os.path.join(build, 'Release', exe)):
         if os.path.exists(p):
             return os.path.normpath(p)
     return os.path.normpath(os.path.join(build, exe))

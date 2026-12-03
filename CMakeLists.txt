@@ -111,6 +111,19 @@ if(APPLE)
 endif()
 
 # ===========================================================================
+# Lens-from-flare matcher (tools/lens_match): measures every ghost of a lens.
+# CPU only and always built: the Lens Search node runs it (installed in
+# lens_match/ next to the plugin, with the search scripts).
+# ===========================================================================
+add_executable(flaresim_ghost_probe tools/lens_match/ghost_probe.cpp src/ghost.cpp
+               src/lens.cpp src/trace.cpp)
+target_include_directories(flaresim_ghost_probe PRIVATE src)
+target_link_libraries(flaresim_ghost_probe PRIVATE Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(flaresim_ghost_probe PRIVATE -O3)
+endif()
+
+# ===========================================================================
 # Tests (CPU only)
 # ===========================================================================
 if(FLARESIM_BUILD_TESTS)
@@ -143,15 +156,6 @@ if(FLARESIM_BUILD_TESTS)
         FLARESIM_TEST_LENS="${CMAKE_CURRENT_SOURCE_DIR}/lenses/lens_files/AI_Nikkor_50mm_F1.2S.lens")
     target_link_libraries(flaresim_ghost_mesh_test PRIVATE Threads::Threads)
     add_test(NAME ghost_mesh COMMAND flaresim_ghost_mesh_test)
-
-    # Lens-from-flare matcher: measures every ghost of a lens (tools/lens_match).
-    add_executable(flaresim_ghost_probe tools/lens_match/ghost_probe.cpp src/ghost.cpp
-                   src/lens.cpp src/trace.cpp)
-    target_include_directories(flaresim_ghost_probe PRIVATE src)
-    target_link_libraries(flaresim_ghost_probe PRIVATE Threads::Threads)
-    if(NOT MSVC)
-        target_compile_options(flaresim_ghost_probe PRIVATE -O3)
-    endif()
 
     # Look fitter: haze / starburst / dirt layers of one light, as the node draws them.
     add_executable(flaresim_extras_render tools/lens_match/extras_render.cpp ${FLARESIM_CORE_SOURCES})
@@ -434,6 +438,12 @@ install(DIRECTORY looks/ DESTINATION looks
     FILES_MATCHING PATTERN "*.json")
 install(DIRECTORY lenses/ DESTINATION lenses
     FILES_MATCHING PATTERN "*.lens")
+# Lens Search: the probe and the search scripts (stdlib-only Python, run
+# with Nuke's own Python).  The library is ../lenses/lens_files.
+install(TARGETS flaresim_ghost_probe RUNTIME DESTINATION lens_match)
+install(FILES tools/lens_match/search.py tools/lens_match/refine.py tools/lens_match/match_ref.py
+              tools/lens_match/lens_match.py lenses/make_anamorphic.py
+        DESTINATION lens_match)
 
 message(STATUS "")
 message(STATUS "========================================")
