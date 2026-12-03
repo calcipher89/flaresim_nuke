@@ -449,9 +449,17 @@ def streak_profile(img, light, step=20, dmax=900, half=30):
             bg = float(np.median(np.r_[col[:15], col[-15:]]))
             pk = col - bg
             i = int(np.argmax(pk[half - 12:half + 13])) + half - 12   # the streak sits near the light row
-            fw = int((pk > pk[i] / 2).sum()) if pk[i] > 0 else 0
+            fw = 0
+            if pk[i] > 0:   # contiguous rows above half the peak (a slope elsewhere is not the streak)
+                a = i
+                while a > 0 and pk[a - 1] > pk[i] / 2:
+                    a -= 1
+                b = i
+                while b < len(pk) - 1 and pk[b + 1] > pk[i] / 2:
+                    b += 1
+                fw = b - a + 1
             rgb = img[yl - half + i, x - 5:x + 6].mean(0)
-            out.append((d, float(pk[i]), fw, rgb))
+            out.append((d, float(pk[i]), fw, rgb, i - half))
     return out
 
 
@@ -480,7 +488,12 @@ def fit_streak(cx, pair, report, calib=None):
             L = float(d0 + (v0 - inner / math.e) / max(v0 - v1, 1e-9) * (d1 - d0))
             break
     pts = [p for p in prof if p[0] in [d for d, pl in zip(ds, plateau) if pl]]
-    fwhm = float(np.median([p[2] for p in pts]))
+    # thickness away from the core, where the glare's slope doesn't widen the bar
+    far = [p for p in prof if 100 <= p[0] <= max(L, 140) and p[1] > 0]
+    fwhm = float(np.median([p[2] for p in (far if len(far) >= 4 else pts)]))
+    # the streak can sit a few rows off the light's measured centre (e.g. a flashlight's
+    # hot spot is not its centre): shift the bar to where the reference has it
+    dy = float(np.median([p[4] for p in pts]))
     # ghost_streaks.cpp: with edge 16 the bar is flat-topped across (FWHM ~ 2.04 sigma) and
     # along it falls to 1/e at `length`; both are fractions of the diagonal.
     sigma_px = max(fwhm / 2.04, 0.5)
@@ -499,8 +512,10 @@ def fit_streak(cx, pair, report, calib=None):
         flag = 'gain NOT calibrated: needs one Nuke render with streak g=1'
     text = '%s streak=%.4g,%.4g,%.4g,16 streak_color=%.3f,%.3f,%.3f' % (
         pair, g, length, thick, col[0], col[1], col[2])
+    if abs(dy) >= 2:
+        text += ' offset=0,%g' % -dy        # the override's offset is +y up
     report['streak'] = {'fitted': True, 'override': text, 'peak_inner': float(inner), 'fwhm_px': fwhm,
-                        'length_px': L, 'gain': flag}
+                        'dy_px': dy, 'length_px': L, 'gain': flag}
     return text
 
 
@@ -532,7 +547,9 @@ def fit_shot(look_knobs, ref, base, cal, light, mask, fov, size, light_rgb, base
     # 1. flare gain from the streak (the look's streak scaled from the calibration render)
     fg = look_knobs.get('flare_gain', base_flare_gain)
     k_streak = 1.0
-    if cal is not None:
+    # Without a light-off plate the streak's level holds the scene and the glare of a big
+    # clipped light, so the look's flare gain is kept.
+    if cal is not None and has_off:
         ref_in = streak_inner(ref - base, light)
         pred_in = None
         ov = look_knobs.get('ghost_overrides', '')
