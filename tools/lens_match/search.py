@@ -51,7 +51,8 @@ import refine  # noqa: E402
 # real green rays there, zoomed onto the patch with 4 x 4 more; ghosts with
 # too few rays to trust are left out, and only each frame's 80 most visible
 # ghosts are written (fainter ones can't change the score).
-QUICK_ARGS = ['--hybrid', '4', '--hybrid-fine', '4', '--hybrid-drop', '--top', '80']
+QUICK_ARGS = ['--hybrid', '4', '--hybrid-fine', '8', '--hybrid-retry', '16', '--hybrid-zoom', '8', '--hybrid-gate', '100',
+              '--hybrid-drop', '--top', '80']
 KEEP = 60            # lenses that go from the estimate to the fast probe
 SHORTLIST = 12       # re-probed at higher quality before choosing starts
 # Full-mode settings: the original stage 3 recipe.
@@ -258,7 +259,8 @@ def main(argv=None):
 
     t1 = time.time()
     short = shortlist(res, n_short)
-    db2 = probe(short, ref, (refine.FAST_ARGS if quick else []) + ['--coarse', '40', '--grid', '20'])
+    # The shortlist is traced in full (quick: at the library pass's quality).
+    db2 = probe(short, ref, ['--coarse', '24', '--grid', '16'] if quick else ['--coarse', '40', '--grid', '20'])
     res2 = ranked(ref, db2)
     # Starts: most passing observations (minus 3 per bright extra ghost)
     # first, then score, as the stage 3 runs chose them.

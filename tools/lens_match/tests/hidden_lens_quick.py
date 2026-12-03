@@ -4,7 +4,8 @@ Same cases and checks as hidden_lens_test.py (same seeds pick the same hidden
 lenses and the same errors), but the library is searched as search.py does
 it: every lens scored on the quick estimate (probe --hybrid 4 --hybrid-fine 4
 --hybrid-mark, flagged ghosts left out), the best KEEP re-probed with the
-refine's fast probe (bright ghosts traced in full) and ranked on that.
+refine's fast probe (bright ghosts traced in full) and ranked on that, then the
+best SHORT (env, default search.SHORTLIST) re-probed with the full trace.
 
 usage: [POOL_DB=full_db.jsonl] python3 tools/lens_match/tests/hidden_lens_quick.py EST_DB FOV MODE(sph|ana) N SEED [KEEP]
   EST_DB: flaresim_ghost_probe --fov FOV --hybrid 4 --hybrid-fine 4 --hybrid-mark --top 0
@@ -22,6 +23,7 @@ LIGHTS = [(0.25, 0.12), (-0.30, 0.08)]
 est = [search.trusted(e) for e in load_db(sys.argv[1])]
 fov = float(sys.argv[2]); mode = sys.argv[3]; n = int(sys.argv[4]); seed = int(sys.argv[5])
 KEEP = int(sys.argv[6]) if len(sys.argv) > 6 else search.KEEP
+SHORT = int(os.environ.get('SHORT', search.SHORTLIST))
 rng = random.Random(seed)
 tabs = [(d, ghost_table(d)) for d in est]
 base = lambda f: os.path.basename(f).split('__')[0].replace('.lens', '')
@@ -70,6 +72,13 @@ for hf in hidden:
     fast = probe(kept, 16, extra=refine.FAST_ARGS + ['--top', '40'])
     scored = sorted(((score(ref, ghost_table(fast[f]))[0], f) for f in kept if 'lights' in fast.get(f, {})),
                     key=lambda x: x[0])
+    # Shortlist: the best SHORT re-probed with the full trace and ranked on that.
+    short = [f for _, f in scored[:SHORT]]
+    if short:
+        full = probe(short, 16)
+        top = sorted(((score(ref, ghost_table(full[f]))[0], f) for f in short if 'lights' in full.get(f, {})),
+                     key=lambda x: x[0])
+        scored = top + scored[SHORT:]
     files = [f for _, f in scored]
     rank_truth = files.index(hf) + 1 if hf in files else None
     rank_base = min([i + 1 for i, f in enumerate(files) if base(f) == base(hf)] or [None])

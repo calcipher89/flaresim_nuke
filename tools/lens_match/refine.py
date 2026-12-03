@@ -63,7 +63,8 @@ MIN_GAIN = 0.01     # (scores are ~1-30; one failed check costs 4)
 # patch with a few real rays, then the 6 brightest and any within 30x of the
 # brightest are traced in full (the final check always traces every ghost in full).
 # On APL 50 and VL 55 variants this gives the same scores as the full trace.
-FAST_ARGS = ['--hybrid', '6', '--hybrid-fine', '5', '--hybrid-full', '6', '--full-ratio', '30']
+FAST_ARGS = ['--hybrid', '6', '--hybrid-fine', '5', '--hybrid-retry', '24', '--hybrid-gate', '100',
+             '--hybrid-full', '6', '--full-ratio', '30', '--hybrid-fallback', '0.5']
 FAST = True
 
 

@@ -45,8 +45,19 @@
 //                (valid < 0) instead of zoomed in on (the library estimate
 //                leaves them out); otherwise they get a second 8 x 8 pass.
 //   --hybrid-drop  as --hybrid-mark, but flagged ghosts are left out of the output.
-//   --hybrid-full K  then trace the K brightest ghosts (by the estimate), and
-//                any within --full-ratio R of the brightest, in full.
+//   --hybrid-retry M  a box where the C x C rays find nothing is searched
+//                again with 2C, 4C, ... rays up to M (patches can be slivers).
+//   --hybrid-zoom N  a ghost with too few rays is re-measured with N x N rays
+//                on its own patch before it is flagged.
+//   --hybrid-gate R  retry and zoom only ghosts whose paraxial energy (on-axis
+//                Fresnel weight x box area) is within R of the lens's brightest.
+//   --hybrid-full K  then trace in full the brightest ghost not yet traced,
+//                again and again, until K traced ghosts outshine every
+//                estimate left and those are under 1/--full-ratio of the
+//                brightest traced one (few-ray estimates count --unsure-mult
+//                x brighter, since they can be far off either way).
+//   --hybrid-fallback F  a lens whose paraxial boxes find nothing for more
+//                than F of its ghosts (fisheyes, ultra-wides) is traced in full.
 //   --paraxial N, --prune R, --cheap N, --pupil-box: experiments kept for
 //                comparison (see the README); not used by the search.
 //   --profile    time split to stderr (summed over threads).
@@ -83,12 +94,18 @@ bool g_profile = false;   // --profile: time split to stderr
 float g_prune = 0.0f;    // --prune R: trace in full only the ghosts the paraxial estimate says could be within R x of the brightest
 float g_prune_safety = 10.0f;   // --prune-safety S: how much the paraxial estimate may under-rate a ghost
 int g_paraxial = 0;
-int g_hybrid = 0;
-int g_hybrid_full = 0;    // --hybrid-full K: then trace the K brightest (and those within --full-ratio) in full
-bool g_hybrid_exact = false;
-bool g_hybrid_mark = false;
-bool g_hybrid_mark_keep = true;   // --hybrid-drop: leave flagged ghosts out of the output entirely    // --hybrid-mark: flag few-ray ghosts (valid < 0) instead of re-measuring   // --hybrid-exact: re-measure few-ray ghosts with the full measure
-int g_hybrid_fine = 6;    // --hybrid-fine n: grid over the patch found         // --hybrid N: real rays on an N x N grid inside each ghost's paraxial pupil patch      // --paraxial N: first-order estimate of every ghost (N x N patch samples)
+int g_hybrid = 0;          // --hybrid C: real rays on a C x C grid inside each ghost's paraxial pupil box
+int g_hybrid_fine = 6;     // --hybrid-fine n: grid over the patch found
+int g_hybrid_full = 0;     // --hybrid-full K: then trace the K brightest (and those within --full-ratio) in full
+bool g_hybrid_exact = false;   // --hybrid-exact: re-measure few-ray ghosts with the full measure (experiment)
+bool g_hybrid_mark = false;    // --hybrid-mark: flag few-ray ghosts (valid < 0) instead of re-measuring
+bool g_hybrid_mark_keep = true;   // false with --hybrid-drop: flagged ghosts are left out of the output
+int g_hybrid_retry = 0;    // --hybrid-retry M: box found nothing: search it again with 2C, 4C, ... up to M across
+int g_hybrid_zoom = 0;     // --hybrid-zoom N: few-ray ghost: N x N rays on its own patch before flagging it
+float g_hybrid_gate = 0.0f;   // --hybrid-gate R: retry/zoom only ghosts with paraxial energy within R of the brightest
+int g_hybrid_fine_low = 0;    // --hybrid-fine-low n: fine grid for the ghosts --hybrid-gate leaves out (experiment)
+float g_hybrid_fallback = 0.0f;   // --hybrid-fallback F: trace a lens in full when more than F of its boxes find nothing
+float g_unsure_mult = 10.0f;  // --unsure-mult: few-ray estimates rank this much brighter for --hybrid-full
 bool g_pupil_box = false; // --pupil-box: search each ghost's pupil patch only where light reaches the stop
 std::atomic<long long> g_ns_filter{0}, g_ns_coarse{0}, g_ns_fine{0}, g_traces_coarse{0}, g_traces_fine{0};
 std::atomic<long long> g_pairs{0}, g_pairs_hit{0};
@@ -255,8 +272,10 @@ bool measure(const LensSystem& lens, const GhostPair& p, float boost,
     for (int j = 0; j < C; ++j)
         for (int i = 0; i < C; ++i)
         {
-            const float u = box.u0 + (i + 0.5f) * bu;
-            const float v = box.v0 + (j + 0.5f) * bv;
+            // Same expression as the original whole-disc search (box -1..1),
+            // so default output stays bit-identical.
+            const float u = ((i + 0.5f) / C) * (box.u1 - box.u0) + box.u0;
+            const float v = ((j + 0.5f) / C) * (box.v1 - box.v0) + box.v0;
             if (u * u + v * v > 1.0f) continue;
             float x, y, w;
             ++nc;
@@ -720,6 +739,12 @@ int main(int argc, char** argv)
         else if (a == "--paraxial" && i + 1 < argc) g_paraxial = atoi(argv[++i]);
         else if (a == "--hybrid" && i + 1 < argc) g_hybrid = atoi(argv[++i]);
         else if (a == "--hybrid-exact") g_hybrid_exact = true;
+        else if (a == "--hybrid-fine-low" && i + 1 < argc) g_hybrid_fine_low = atoi(argv[++i]);
+        else if (a == "--hybrid-gate" && i + 1 < argc) g_hybrid_gate = (float)atof(argv[++i]);
+        else if (a == "--hybrid-zoom" && i + 1 < argc) g_hybrid_zoom = atoi(argv[++i]);
+        else if (a == "--hybrid-fallback" && i + 1 < argc) g_hybrid_fallback = (float)atof(argv[++i]);
+        else if (a == "--hybrid-retry" && i + 1 < argc) g_hybrid_retry = atoi(argv[++i]);
+        else if (a == "--unsure-mult" && i + 1 < argc) g_unsure_mult = (float)atof(argv[++i]);
         else if (a == "--hybrid-mark") g_hybrid_mark = true;
         else if (a == "--hybrid-drop") g_hybrid_mark = true, g_hybrid_mark_keep = false;
         else if (a == "--hybrid-full" && i + 1 < argc) g_hybrid_full = atoi(argv[++i]);
@@ -904,21 +929,42 @@ int main(int argc, char** argv)
             // on a small grid there measure it.  Boost is the paraxial one.
             const float front_R = L.surfaces[0].semi_aperture;
             const float fxm = 2.0f * J.shw, fym = 2.0f * J.shh * aspect;
+            std::vector<char> unsure;   // measured with too few rays: its brightness may be far off
+            int n_boxed = 0, n_found = 0;
+            // Paraxial boxes first: with the on-axis Fresnel weight, the box
+            // area gives a rough energy that decides which ghosts are worth
+            // a closer look when the first rays find too little (--hybrid-gate).
+            std::vector<Box> boxes(V.px.size());
+            std::vector<float> pe(V.px.size(), 0.0f);
+            float pe_max = 0.0f;
             for (size_t gi = 0; gi < V.px.size(); ++gi)
             {
+                ParaxAcc acc;
+                Box& b = boxes[gi];
+                b.u0 = 2; b.u1 = -2;
+                parax_patch(V.px[gi], V.pbuf.data(), front_R, dir.x / dir.z, dir.y / dir.z, 0, fxm, fym, 0.5f / aspect, false, acc, &b);
+                if (b.u1 > b.u0 && b.v1 > b.v0)
+                {
+                    pe[gi] = V.px[gi].W[1] * (b.u1 - b.u0) * (b.v1 - b.v0);
+                    pe_max = std::max(pe_max, pe[gi]);
+                }
+            }
+            for (size_t gi = 0; gi < V.px.size(); ++gi)
+            {
+                const bool worth = g_hybrid_gate <= 0.0f || pe[gi] * g_hybrid_gate >= pe_max;
                 const ParaxPair& G = V.px[gi];
                 // Energies scale with the engine's area boost: measure with 1, scale after.
-                auto add = [&](GhostFeat f) {
+                auto add = [&](GhostFeat f, bool few = false) {
                     const float bst = boost_of(V, gi);
                     for (float& e : f.e) e *= bst;
                     f.vis *= bst;
                     g.push_back(f);
+                    unsure.push_back(few);
                 };
-                ParaxAcc acc;
-                Box b;
-                b.u0 = 2; b.u1 = -2;
-                parax_patch(G, V.pbuf.data(), front_R, dir.x / dir.z, dir.y / dir.z, 0, fxm, fym, 0.5f / aspect, false, acc, &b);
-                if (!(b.u1 > b.u0 && b.v1 > b.v0)) continue;
+                Box b = boxes[gi];
+                const bool box_ok = b.u1 > b.u0 && b.v1 > b.v0;
+                if (!box_ok) continue;
+                ++n_boxed;
                 // 25 % margin each side: the real patch is not exactly the paraxial one.
                 const float mu = 0.25f * (b.u1 - b.u0) + 0.02f, mv = 0.25f * (b.v1 - b.v0) + 0.02f;
                 b.u0 = std::max(-1.0f, b.u0 - mu); b.u1 = std::min(1.0f, b.u1 + mu);
@@ -927,9 +973,28 @@ int main(int argc, char** argv)
                 int nok = 0;
                 Box patch;
                 const GhostPair gp{ G.a, G.b };
-                const bool got = measure_lite(L, gp, 1.0f, dir, g_hybrid, g_hybrid_fine, J.shw, J.shh, aspect, b, gf, &nok, &patch);
+                const int fine = worth || g_hybrid_fine_low <= 0 ? g_hybrid_fine : g_hybrid_fine_low;
+                bool got = measure_lite(L, gp, 1.0f, dir, g_hybrid, fine, J.shw, J.shh, aspect, b, gf, &nok, &patch);
+                // Nothing found: the real patch can be a sliver of the
+                // paraxial box (wide-angle and compact lenses).  Look again,
+                // finer, up to --hybrid-retry rays across.
+                for (int c2 = 2 * g_hybrid; !got && worth && c2 <= g_hybrid_retry; c2 *= 2)
+                {
+                    if (g_profile) ++g_pairs_hit;
+                    got = measure_lite(L, gp, 1.0f, dir, c2, g_hybrid_fine, J.shw, J.shh, aspect, b, gf, &nok, &patch);
+                }
                 // Too few rays to trust its size (a sliver of a patch, or a
                 // ghost mostly outside the frame): zoom in on the patch found.
+                if (got) ++n_found;
+                if (nok < 6 && g_hybrid_zoom > 0 && worth && got && patch.u1 > patch.u0)
+                {
+                    // A few rays only: zoom in on the patch they found.
+                    if (g_profile) ++g_pairs_hit;
+                    GhostFeat zf;
+                    int zn = 0;
+                    if (measure_lite(L, gp, 1.0f, dir, g_hybrid_zoom, g_hybrid_zoom, J.shw, J.shh, aspect, patch, zf, &zn) && zn > nok)
+                        gf = zf, nok = zn;
+                }
                 if (nok < 6 && g_hybrid_mark)
                 {
                     // Too few rays to trust its size: report it, flagged (valid < 0).
@@ -945,20 +1010,48 @@ int main(int argc, char** argv)
                 if (nok < 6 && patch.u1 > patch.u0)
                 {
                     if (g_profile) ++g_pairs_hit;
-                    if (measure_lite(L, gp, 1.0f, dir, 8, 8, J.shw, J.shh, aspect, patch, gf, &nok)) { add(gf); continue; }
+                    if (measure_lite(L, gp, 1.0f, dir, 8, 8, J.shw, J.shh, aspect, patch, gf, &nok)) { add(gf, nok < 6); continue; }
                 }
-                if (got) add(gf);
+                if (got) add(gf, nok < 6);
+            }
+            if (g_hybrid_fallback > 0.0f && n_boxed > 0 && 1.0f - (float)n_found / n_boxed > g_hybrid_fallback)
+            {
+                // The paraxial path misses too many ghosts of this lens
+                // (fisheyes, ultra-wides): trace every pair in full instead.
+                g.clear();
+                for (size_t gi = 0; gi < V.px.size(); ++gi)
+                {
+                    GhostFeat gf;
+                    if (measure(L, GhostPair{ V.px[gi].a, V.px[gi].b }, boost_of(V, gi), dir, grid, J.shw, J.shh, aspect, gf))
+                        g.push_back(gf);
+                }
+                return;
             }
             if (g_hybrid_full > 0)
             {
                 // Then trace in full the ghosts that decide the score: the
                 // g_hybrid_full brightest and any within g_full_ratio of the
                 // brightest (by the estimate).
-                std::sort(g.begin(), g.end(), [](const GhostFeat& p, const GhostFeat& q) { return p.vis > q.vis; });
-                const float top_vis = g.empty() ? 0.0f : g[0].vis;
-                for (size_t r = 0; r < g.size(); ++r)
+                // Greedy: always trace the brightest ghost not yet traced, and
+                // stop once g_hybrid_full traced ghosts are brighter than every
+                // estimate left and those are under 1/g_full_ratio of the
+                // brightest traced one.  Estimates that were too bright (a
+                // sliver of rays) drop out as they are traced.
+                // A few-ray estimate can be off either way: rank it as if
+                // g_unsure_mult brighter.
+                std::vector<char> done(g.size(), 0);
+                auto key = [&](size_t q) { return unsure[q] ? g[q].vis * g_unsure_mult : g[q].vis; };
+                float top_vis = 0.0f;
+                for (;;)
                 {
-                    if ((int)r >= g_hybrid_full && g[r].vis * g_full_ratio < top_vis) break;
+                    size_t r = g.size();
+                    for (size_t q = 0; q < g.size(); ++q)
+                        if (!done[q] && (r == g.size() || key(q) > key(r))) r = q;
+                    if (r == g.size() || !(key(r) > 0.0f)) break;
+                    int above = 0;
+                    for (size_t q = 0; q < g.size(); ++q)
+                        if (done[q] && g[q].vis >= key(r)) ++above;
+                    if (above >= g_hybrid_full && key(r) * g_full_ratio < top_vis) break;
                     size_t gi = 0;
                     while (gi < V.px.size() && !(V.px[gi].a == g[r].a && V.px[gi].b == g[r].b)) ++gi;
                     GhostFeat gf;
@@ -966,6 +1059,8 @@ int main(int argc, char** argv)
                         g[r] = gf;
                     else
                         g[r].vis = 0.0f, g[r].e[0] = g[r].e[1] = g[r].e[2] = 0.0f;   // no light in the full trace
+                    done[r] = 1;
+                    top_vis = std::max(top_vis, g[r].vis);
                 }
                 g.erase(std::remove_if(g.begin(), g.end(), [](const GhostFeat& q) { return !(q.vis > 0.0f); }), g.end());
             }
