@@ -31,6 +31,7 @@ Nothing here changes the engine or the plugin.
 import argparse
 import concurrent.futures as cf
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -138,7 +139,8 @@ def trusted(e):
     if 'lights' not in e:
         return e
     e = dict(e)
-    e['lights'] = [dict(L, ghosts=[g for g in L['ghosts'] if g[10] >= 0]) for L in e['lights']]
+    # Flagged ghosts carry a negative valid (it can print as -0).
+    e['lights'] = [dict(L, ghosts=[g for g in L['ghosts'] if math.copysign(1.0, g[10]) > 0]) for L in e['lights']]
     return e
 
 
