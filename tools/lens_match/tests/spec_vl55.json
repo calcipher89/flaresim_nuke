@@ -1,0 +1,126 @@
+{
+ "image_dir": "/mnt/user-data/uploads/FlareSim/hawk_refs",
+ "pattern": "hawk_lenses_v001_%04d.png",
+ "active": [
+  0,
+  140,
+  1919,
+  939
+ ],
+ "lenses": {
+  "VL55": {
+   "fov": 50.47,
+   "frames": [
+    123,
+    129,
+    130,
+    131,
+    126
+   ]
+  }
+ },
+ "frames": [
+  {
+   "on": 123,
+   "off": 121,
+   "light": [
+    974,
+    363
+   ],
+   "ghosts": {
+    "S": [
+     820,
+     700,
+     1100,
+     750
+    ],
+    "B": [
+     860,
+     760,
+     990,
+     850
+    ]
+   },
+   "lens": "V-Lite 55",
+   "shape": {},
+   "stop": 2.8,
+   "use": {
+    "S": "position"
+   }
+  },
+  {
+   "on": 129,
+   "light": [
+    1020.5,
+    672
+   ],
+   "ghosts": {
+    "B": [
+     760,
+     320,
+     900,
+     410
+    ]
+   },
+   "lens": "V-Lite 55",
+   "shape": {},
+   "stop": 2.8
+  },
+  {
+   "on": 130,
+   "light": [
+    1132,
+    664
+   ],
+   "ghosts": {
+    "B": [
+     650,
+     300,
+     790,
+     400
+    ]
+   },
+   "lens": "V-Lite 55",
+   "shape": {},
+   "stop": 2.8
+  },
+  {
+   "on": 131,
+   "light": [
+    723.5,
+    617
+   ],
+   "ghosts": {
+    "B": [
+     1240,
+     350,
+     1390,
+     450
+    ]
+   },
+   "lens": "V-Lite 55",
+   "shape": {},
+   "stop": 2.8
+  },
+  {
+   "on": 126,
+   "light": [
+    780,
+    677
+   ],
+   "ghosts": {
+    "B": [
+     1160,
+     240,
+     1300,
+     330
+    ]
+   },
+   "lens": "V-Lite 55",
+   "shape": {},
+   "stop": 2.8
+  }
+ ],
+ "notes": "use: full (default) | low (no light-off frame or contaminated: low weight) | position (shape not usable); shape oval = rim fit; ellipse = artist's [cx, cy, semi_x, semi_y] in pixels, overrides the fit; stop = T-stop from the slate (used as f-number); aspect = picture width/height",
+ "aspect": 2.4
+}

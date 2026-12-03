@@ -34,6 +34,23 @@
 //   surface's semi-aperture is scaled so the vertical (unsqueezed) paraxial
 //   entrance pupil is f_vertical / N wide, but never opened past the file's
 //   own stop.  Each light's JSON carries the f-number actually used ("fnum").
+//
+// Faster modes for the lens search (tools/lens_match/search.py, refine.py);
+// the default above is the full trace and is what the final check uses:
+//   --hybrid C   estimate every ghost: its pupil patch is found with a
+//                paraxial trace (box from the aperture constraints, 25 %
+//                margin), then C x C real green rays search that box and
+//                --hybrid-fine n x n (default 6) measure the patch they find.
+//   --hybrid-mark  ghosts with fewer than 6 rays in the frame are flagged
+//                (valid < 0) instead of zoomed in on (the library estimate
+//                leaves them out); otherwise they get a second 8 x 8 pass.
+//   --hybrid-full K  then trace the K brightest ghosts (by the estimate), and
+//                any within --full-ratio R of the brightest, in full.
+//   --paraxial N, --prune R, --cheap N, --pupil-box: experiments kept for
+//                comparison (see the README); not used by the search.
+//   --profile    time split to stderr (summed over threads).
+// Work is split into (lens, light) jobs, and for the full trace of few lenses
+// also into chunks of ghost pairs, so every core is used.
 // ============================================================================
 
 #include "fresnel.h"
@@ -43,6 +60,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
+#include <memory>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -64,7 +83,9 @@ float g_prune = 0.0f;    // --prune R: trace in full only the ghosts the paraxia
 float g_prune_safety = 10.0f;   // --prune-safety S: how much the paraxial estimate may under-rate a ghost
 int g_paraxial = 0;
 int g_hybrid = 0;
-bool g_hybrid_exact = false;   // --hybrid-exact: re-measure few-ray ghosts with the full measure
+int g_hybrid_full = 0;    // --hybrid-full K: then trace the K brightest (and those within --full-ratio) in full
+bool g_hybrid_exact = false;
+bool g_hybrid_mark = false;    // --hybrid-mark: flag few-ray ghosts (valid < 0) instead of re-measuring   // --hybrid-exact: re-measure few-ray ghosts with the full measure
 int g_hybrid_fine = 6;    // --hybrid-fine n: grid over the patch found         // --hybrid N: real rays on an N x N grid inside each ghost's paraxial pupil patch      // --paraxial N: first-order estimate of every ghost (N x N patch samples)
 bool g_pupil_box = false; // --pupil-box: search each ghost's pupil patch only where light reaches the stop
 std::atomic<long long> g_ns_filter{0}, g_ns_coarse{0}, g_ns_fine{0}, g_traces_coarse{0}, g_traces_fine{0};
@@ -458,12 +479,12 @@ float engine_boost(const LensSystem& lens, int a, int b, float shw, float shh)
 struct ParaxPair
 {
     int a = 0, b = 0;
-    // Per surface pass k: y = p h + q t, |y| <= sa (x and y planes).
-    std::vector<float> px, qx, py, qy, sa;
+    // Surface passes k = 0..K-1 live in the variant's flat buffer at
+    // off + 5 k: p_x, q_x, p_y, q_y, semi-aperture (y = p h + q t).
+    uint32_t off = 0, K = 0;
     float PX = 0, QX = 0, PY = 0, QY = 0;   // sensor
     float W[3] = { 0, 0, 0 };               // on-axis Fresnel weight R, G, B
-    float boost = 1.0f;
-    bool ok = false;
+    float boost = 0.0f;                     // 0 = not computed yet (see boost_of)
 };
 
 float curv_plane(const Surface& s, bool yplane)
@@ -560,18 +581,20 @@ float parax_weight(const LensSystem& lens, int A, int B, float lambda)
 // Patch of the pupil (h in front-semi-aperture units, field slopes tx, ty)
 // that passes every aperture; accumulates the in-frame samples.
 struct ParaxAcc { double sw = 0, sx = 0, sy = 0, sxx = 0, syy = 0; double area = 0; double ext[4] = { 1e30, -1e30, 1e30, -1e30 }; };
-void parax_patch(const ParaxPair& G, float front_R, float tx, float ty, int n,
+void parax_patch(const ParaxPair& G, const float* buf, float front_R, float tx, float ty, int n,
                  float fx, float fy, float half_h, bool clip, ParaxAcc& acc, Box* box_out = nullptr)
 {
+    const float* C = buf + G.off;
     // Box from each pass, treated as |p h + q t| <= sa per plane.
     double lo[2] = { -1, -1 }, hi[2] = { 1, 1 };
-    const size_t K = G.sa.size();
+    const size_t K = G.K;
     for (size_t k = 0; k < K; ++k)
     {
-        const double sa = G.sa[k];
+        const float* c = C + 5 * k;
+        const double sa = c[4];
         if (!(sa > 0)) continue;
-        const double p[2] = { G.px[k] * front_R, G.py[k] * front_R };
-        const double q[2] = { G.qx[k] * tx, G.qy[k] * ty };
+        const double p[2] = { c[0] * front_R, c[2] * front_R };
+        const double q[2] = { c[1] * tx, c[3] * ty };
         for (int d = 0; d < 2; ++d)
         {
             if (std::fabs(p[d]) < 1e-9) { if (std::fabs(q[d]) > sa) { lo[d] = 1; hi[d] = -1; } continue; }
@@ -592,10 +615,11 @@ void parax_patch(const ParaxPair& G, float front_R, float tx, float ty, int n,
             bool ok = true;
             for (size_t k = 0; k < K && ok; ++k)
             {
-                const double sa = G.sa[k];
+                const float* c = C + 5 * k;
+                const double sa = c[4];
                 if (!(sa > 0)) continue;
-                const double X = G.px[k] * front_R * hu + G.qx[k] * tx;
-                const double Y = G.py[k] * front_R * hv + G.qy[k] * ty;
+                const double X = c[0] * front_R * hu + c[1] * tx;
+                const double Y = c[2] * front_R * hv + c[3] * ty;
                 ok = X * X + Y * Y <= sa * sa;
             }
             if (!ok) continue;
@@ -609,12 +633,14 @@ void parax_patch(const ParaxPair& G, float front_R, float tx, float ty, int n,
         }
 }
 
-void parax_prepare(const LensSystem& lens, float shw, float shh, std::vector<ParaxPair>& out)
+void parax_prepare(const LensSystem& lens, float shw, float shh, std::vector<ParaxPair>& out,
+                   std::vector<float>& buf, bool lazy_boost)
 {
     const int N = lens.num_surfaces();
     const float max_boost = GhostConfig().max_area_boost;
     const float lam[3] = { 650.0f, 550.0f, 450.0f };
-    out.clear();
+    out.clear(); buf.clear();
+    std::vector<float> px, qx, py, qy;
     for (int a = 0; a < N; ++a)
         for (int b = a + 1; b < N; ++b)
         {
@@ -622,38 +648,41 @@ void parax_prepare(const LensSystem& lens, float shw, float shh, std::vector<Par
             ParaxPair G;
             G.a = a; G.b = b;
             for (int c = 0; c < 3; ++c) G.W[c] = parax_weight(lens, a, b, lam[c]);
-            if (!parax_plane(lens, a, b, false, 550.0f, G.px, G.qx, G.PX, G.QX)) continue;
-            if (!parax_plane(lens, a, b, true, 550.0f, G.py, G.qy, G.PY, G.QY)) continue;
+            if (!parax_plane(lens, a, b, false, 550.0f, px, qx, G.PX, G.QX)) continue;
+            if (!parax_plane(lens, a, b, true, 550.0f, py, qy, G.PY, G.QY)) continue;
             // Surface passes, in the same order as px: forward 0..b, back b-1..a, forward a+1..N-1.
-            for (int k = 0; k <= b; ++k) G.sa.push_back(lens.surfaces[k].semi_aperture);
-            for (int k = b - 1; k >= a; --k) G.sa.push_back(lens.surfaces[k].semi_aperture);
-            for (int k = a + 1; k < N; ++k) G.sa.push_back(lens.surfaces[k].semi_aperture);
-            if (g_hybrid > 0 || g_prune > 0)
+            G.off = (uint32_t)buf.size();
+            G.K = (uint32_t)px.size();
+            size_t k = 0;
+            auto put = [&](int s) {
+                buf.insert(buf.end(), { px[k], qx[k], py[k], qy[k], lens.surfaces[s].semi_aperture });
+                ++k;
+            };
+            for (int s = 0; s <= b; ++s) put(s);
+            for (int s = b - 1; s >= a; --s) put(s);
+            for (int s = a + 1; s < N; ++s) put(s);
+            if (!lazy_boost)
             {
-                G.boost = engine_boost(lens, a, b, shw, shh);   // the engine's own area boost
-                G.ok = true;
-                out.push_back(std::move(G));
-                continue;
+                // Area boost estimated paraxially: on-axis ghost extent / sensor area (mm).
+                ParaxAcc on;
+                parax_patch(G, buf.data(), lens.surfaces[0].semi_aperture, 0.0f, 0.0f, 8, 1.0f, 1.0f, 1e9f, false, on);
+                G.boost = 1.0f;
+                if (on.sw >= 2)
+                {
+                    const double gw = std::max(on.ext[1] - on.ext[0], 0.01), gh = std::max(on.ext[3] - on.ext[2], 0.01);
+                    G.boost = (float)std::clamp(gw * gh / (4.0 * shw * shh), 1.0, (double)max_boost);
+                }
             }
-            // Area boost estimated paraxially: on-axis ghost extent / sensor area (mm).
-            ParaxAcc on;
-            parax_patch(G, lens.surfaces[0].semi_aperture, 0.0f, 0.0f, 8, 1.0f, 1.0f, 1e9f, false, on);
-            if (on.sw >= 2)
-            {
-                const double gw = std::max(on.ext[1] - on.ext[0], 0.01), gh = std::max(on.ext[3] - on.ext[2], 0.01);
-                G.boost = (float)std::clamp(gw * gh / (4.0 * shw * shh), 1.0, (double)max_boost);
-            }
-            G.ok = true;
-            out.push_back(std::move(G));
+            out.push_back(G);
         }
 }
 
-bool parax_measure(const ParaxPair& G, float front_R, const Vec3f& dir, int n,
+bool parax_measure(const ParaxPair& G, const float* buf, float front_R, const Vec3f& dir, int n,
                    float shw, float shh, float aspect, GhostFeat& out)
 {
     const float fx = 2.0f * shw, fy = 2.0f * shh * aspect, half_h = 0.5f / aspect;
     ParaxAcc acc;
-    parax_patch(G, front_R, dir.x / dir.z, dir.y / dir.z, n, fx, fy, half_h, true, acc);
+    parax_patch(G, buf, front_R, dir.x / dir.z, dir.y / dir.z, n, fx, fy, half_h, true, acc);
     if (acc.sw <= 0) return false;
     out.a = G.a; out.b = G.b;
     out.cx = (float)(acc.sx / acc.sw); out.cy = (float)(acc.sy / acc.sw);
@@ -689,6 +718,8 @@ int main(int argc, char** argv)
         else if (a == "--paraxial" && i + 1 < argc) g_paraxial = atoi(argv[++i]);
         else if (a == "--hybrid" && i + 1 < argc) g_hybrid = atoi(argv[++i]);
         else if (a == "--hybrid-exact") g_hybrid_exact = true;
+        else if (a == "--hybrid-mark") g_hybrid_mark = true;
+        else if (a == "--hybrid-full" && i + 1 < argc) g_hybrid_full = atoi(argv[++i]);
         else if (a == "--hybrid-fine" && i + 1 < argc) g_hybrid_fine = atoi(argv[++i]);
         else if (a == "--prune" && i + 1 < argc) g_prune = (float)atof(argv[++i]);
         else if (a == "--prune-safety" && i + 1 < argc) g_prune_safety = (float)atof(argv[++i]);
@@ -726,7 +757,32 @@ int main(int argc, char** argv)
     // Work is split into (lens, light) jobs, and for a full trace of few
     // lenses also into chunks of ghost pairs, so a single-lens check uses
     // every core too.  Output is identical to a serial run.
-    struct Variant { LensSystem lens; std::vector<GhostPair> pairs; std::vector<float> boosts; float fnum_used; std::vector<ParaxPair> px; };
+    struct Variant
+    {
+        LensSystem lens; std::vector<GhostPair> pairs; std::vector<float> boosts; float fnum_used = 0;
+        std::vector<ParaxPair> px; std::vector<float> pbuf;
+        std::unique_ptr<std::atomic<float>[]> boost;   // engine area boost per px entry, 0 = not yet
+        float shw = 0, shh = 0;
+    };
+    const bool lazy = g_hybrid > 0 || g_prune > 0;
+    auto prep_parax = [&](Variant& V, float shw, float shh)
+    {
+        V.shw = shw; V.shh = shh;
+        parax_prepare(V.lens, shw, shh, V.px, V.pbuf, lazy);
+        V.boost.reset(new std::atomic<float>[V.px.size()]);
+        for (size_t i = 0; i < V.px.size(); ++i) V.boost[i] = 0.0f;
+    };
+    // The engine's area boost for one ghost, computed the first time a job needs it.
+    auto boost_of = [&](const Variant& V, size_t i) -> float
+    {
+        float b = V.boost[i].load(std::memory_order_relaxed);
+        if (b <= 0.0f)
+        {
+            b = lazy ? engine_boost(V.lens, V.px[i].a, V.px[i].b, V.shw, V.shh) : V.px[i].boost;
+            V.boost[i].store(b, std::memory_order_relaxed);
+        }
+        return b;
+    };
     struct LensJob
     {
         bool ok = false;
@@ -764,9 +820,10 @@ int main(int argc, char** argv)
         J.shw = lens.focal_length * J.th / lens.squeeze;
         J.shh = lens.focal_length * J.th / aspect;
         GhostConfig cfg;
-        J.var.push_back({ lens, {}, {}, 0.0f });
+        J.var.emplace_back();
+        J.var[0].lens = lens;
         long long tf = g_profile ? now_ns() : 0;
-        if (g_paraxial > 0 || g_prune > 0 || g_hybrid > 0) parax_prepare(lens, J.shw, J.shh, J.var[0].px);
+        if (g_paraxial > 0 || g_prune > 0 || g_hybrid > 0) prep_parax(J.var[0], J.shw, J.shh);
         else filter_ghost_pairs(lens, J.shw, J.shh, cfg, J.var[0].pairs, J.var[0].boosts);
         // Lenses re-stopped for lights that ask for an f-number (one per
         // distinct f-number; a lens without a stop keeps its own).
@@ -780,10 +837,11 @@ int main(int argc, char** argv)
                 if (it != by_fnum.end()) v = it->second;
                 else
                 {
-                    Variant S{ lens, {}, {}, 0.0f };
+                    Variant S;
+                    S.lens = lens;
                     if (set_fnumber(S.lens, L.fnum, &S.fnum_used))
                     {
-                        if (g_paraxial > 0 || g_prune > 0 || g_hybrid > 0) parax_prepare(S.lens, J.shw, J.shh, S.px);
+                        if (g_paraxial > 0 || g_prune > 0 || g_hybrid > 0) prep_parax(S, J.shw, J.shh);
                         else filter_ghost_pairs(S.lens, J.shw, J.shh, cfg, S.pairs, S.boosts);
                         J.var.push_back(std::move(S));
                         v = (int)J.var.size() - 1;
@@ -843,12 +901,20 @@ int main(int argc, char** argv)
             // on a small grid there measure it.  Boost is the paraxial one.
             const float front_R = L.surfaces[0].semi_aperture;
             const float fxm = 2.0f * J.shw, fym = 2.0f * J.shh * aspect;
-            for (const ParaxPair& G : V.px)
+            for (size_t gi = 0; gi < V.px.size(); ++gi)
             {
+                const ParaxPair& G = V.px[gi];
+                // Energies scale with the engine's area boost: measure with 1, scale after.
+                auto add = [&](GhostFeat f) {
+                    const float bst = boost_of(V, gi);
+                    for (float& e : f.e) e *= bst;
+                    f.vis *= bst;
+                    g.push_back(f);
+                };
                 ParaxAcc acc;
                 Box b;
                 b.u0 = 2; b.u1 = -2;
-                parax_patch(G, front_R, dir.x / dir.z, dir.y / dir.z, 0, fxm, fym, 0.5f / aspect, false, acc, &b);
+                parax_patch(G, V.pbuf.data(), front_R, dir.x / dir.z, dir.y / dir.z, 0, fxm, fym, 0.5f / aspect, false, acc, &b);
                 if (!(b.u1 > b.u0 && b.v1 > b.v0)) continue;
                 // 25 % margin each side: the real patch is not exactly the paraxial one.
                 const float mu = 0.25f * (b.u1 - b.u0) + 0.02f, mv = 0.25f * (b.v1 - b.v0) + 0.02f;
@@ -858,21 +924,47 @@ int main(int argc, char** argv)
                 int nok = 0;
                 Box patch;
                 const GhostPair gp{ G.a, G.b };
-                const bool got = measure_lite(L, gp, G.boost, dir, g_hybrid, g_hybrid_fine, J.shw, J.shh, aspect, b, gf, &nok, &patch);
+                const bool got = measure_lite(L, gp, 1.0f, dir, g_hybrid, g_hybrid_fine, J.shw, J.shh, aspect, b, gf, &nok, &patch);
                 // Too few rays to trust its size (a sliver of a patch, or a
                 // ghost mostly outside the frame): zoom in on the patch found.
+                if (nok < 6 && g_hybrid_mark)
+                {
+                    // Too few rays to trust its size: report it, flagged (valid < 0).
+                    if (got) { gf.valid = -std::max(gf.valid, 1e-6f); add(gf); }
+                    continue;
+                }
                 if (nok < 6 && g_hybrid_exact)
                 {
                     if (g_profile) ++g_pairs_hit;
-                    if (measure(L, gp, G.boost, dir, grid, J.shw, J.shh, aspect, gf)) g.push_back(gf);
+                    if (measure(L, gp, 1.0f, dir, grid, J.shw, J.shh, aspect, gf)) add(gf);
                     continue;
                 }
                 if (nok < 6 && patch.u1 > patch.u0)
                 {
                     if (g_profile) ++g_pairs_hit;
-                    if (measure_lite(L, gp, G.boost, dir, 8, 8, J.shw, J.shh, aspect, patch, gf, &nok)) { g.push_back(gf); continue; }
+                    if (measure_lite(L, gp, 1.0f, dir, 8, 8, J.shw, J.shh, aspect, patch, gf, &nok)) { add(gf); continue; }
                 }
-                if (got) g.push_back(gf);
+                if (got) add(gf);
+            }
+            if (g_hybrid_full > 0)
+            {
+                // Then trace in full the ghosts that decide the score: the
+                // g_hybrid_full brightest and any within g_full_ratio of the
+                // brightest (by the estimate).
+                std::sort(g.begin(), g.end(), [](const GhostFeat& p, const GhostFeat& q) { return p.vis > q.vis; });
+                const float top_vis = g.empty() ? 0.0f : g[0].vis;
+                for (size_t r = 0; r < g.size(); ++r)
+                {
+                    if ((int)r >= g_hybrid_full && g[r].vis * g_full_ratio < top_vis) break;
+                    size_t gi = 0;
+                    while (gi < V.px.size() && !(V.px[gi].a == g[r].a && V.px[gi].b == g[r].b)) ++gi;
+                    GhostFeat gf;
+                    if (measure(L, GhostPair{ g[r].a, g[r].b }, boost_of(V, gi), dir, grid, J.shw, J.shh, aspect, gf))
+                        g[r] = gf;
+                    else
+                        g[r].vis = 0.0f, g[r].e[0] = g[r].e[1] = g[r].e[2] = 0.0f;   // no light in the full trace
+                }
+                g.erase(std::remove_if(g.begin(), g.end(), [](const GhostFeat& q) { return !(q.vis > 0.0f); }), g.end());
             }
             return;
         }
@@ -887,7 +979,7 @@ int main(int argc, char** argv)
             for (size_t gi = 0; gi < V.px.size(); ++gi)
             {
                 GhostFeat pf;
-                if (parax_measure(V.px[gi], L.surfaces[0].semi_aperture, dir, 8, J.shw, J.shh, aspect, pf))
+                if (parax_measure(V.px[gi], V.pbuf.data(), L.surfaces[0].semi_aperture, dir, 8, J.shw, J.shh, aspect, pf))
                     order.push_back({ pf.vis, gi });
             }
             std::sort(order.begin(), order.end(), [](const auto& p, const auto& q) { return p.first > q.first; });
@@ -899,7 +991,7 @@ int main(int argc, char** argv)
                 const ParaxPair& G = V.px[o.second];
                 const GhostPair gp{ G.a, G.b };
                 GhostFeat gf;
-                if (!measure(L, gp, G.boost, dir, grid, J.shw, J.shh, aspect, gf))
+                if (!measure(L, gp, boost_of(V, o.second), dir, grid, J.shw, J.shh, aspect, gf))
                     continue;
                 g.push_back(gf);
                 const float sx = std::max(gf.sx, 0.0015f), sy = std::max(gf.sy, 0.0015f);
@@ -915,7 +1007,7 @@ int main(int argc, char** argv)
             for (const ParaxPair& G : V.px)
             {
                 GhostFeat gf;
-                if (parax_measure(G, L.surfaces[0].semi_aperture, dir, g_paraxial, J.shw, J.shh, aspect, gf)) g.push_back(gf);
+                if (parax_measure(G, V.pbuf.data(), L.surfaces[0].semi_aperture, dir, g_paraxial, J.shw, J.shh, aspect, gf)) g.push_back(gf);
             }
             return;
         }

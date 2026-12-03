@@ -63,6 +63,53 @@ Plan and history: the project's `planning/lens_from_flare_handover.md`.
   python3 refine.py measured.json spec.json APL50 START.lens -o out.lens --focal 50
   ```
 
+## Lens search in one command (search.py)
+
+`search.py` runs the whole lens search: library pass, shortlist, refine and
+the final check, and writes one .lens per reference stop.
+
+```
+python3 search.py measured.json spec.json APL50 -o APL50.lens --focal 50              # quick (default)
+python3 search.py measured.json spec.json APL50 -o APL50.lens --focal 50 --mode full  # original 10-20 min search
+```
+
+- **First run on a machine** makes the library's anamorphic attachment
+  variants (1,370 files, a few seconds) in `~/.nuke/FlareSim/lens_match_cache`
+  (`FLARESIM_LENS_MATCH_CACHE` to move it).  `--setup-only` does just that.
+- The probe is found at `build/flaresim_ghost_probe[.exe]` (or
+  `build/Release/`), or set `FLARESIM_GHOST_PROBE`.
+- **Quick mode** (default):
+  1. Estimate every library lens: each ghost's pupil patch is found with a
+     paraxial trace, then measured with 4 x 4 real green rays, zoomed onto
+     the patch with 4 x 4 more (`--hybrid 4 --hybrid-fine 4 --hybrid-mark`).
+     Ghosts with too few rays to trust are flagged and left out of the
+     estimate's score.
+  2. The best 60 (both coatings) are probed with the fast probe below and
+     scored; the best 12 are re-probed at refine quality.
+  3. The best start (most passing observations, then score) is refined with
+     the fast probe: every ghost estimated as in 1, then the 6 brightest and
+     any within 30x of the brightest traced in full (`--hybrid 6
+     --hybrid-fine 5 --hybrid-full 6 --full-ratio 30`).  On APL 50 and VL 55
+     variants it gives the same scores as the full trace.  A phase stops
+     after 6 generations without a gain of 0.01, and the geometry is searched
+     once and both coatings scored on it.
+  4. The final check traces every ghost in full (grid 32), as before.
+- **Full mode** (`--mode full`) is the original search: every library lens
+  with both coatings traced in full, shortlist 60, the best 4 refined with
+  every ghost traced in full, every generation run, once per coating.  Use it
+  when the quick search doesn't find a lens that passes.
+
+The probe also uses every core for a single lens (jobs per lens, light and,
+for few lenses, ghost pairs), which speeds up the final check and refine.
+
+Results (4-core cloud box; Rainbow-PC, i7-10700K, see the PR for its times):
+
+| | old search | quick search |
+|---|---|---|
+| library pass, APL 50 (1,370 lenses, 5 frames) | 7 min 45 s (one coating) | ~35 s estimate + ~5 s fast probe |
+| APL 50 end to end | 10-20 min | ~50 s: same Fujinon 45/4 start, oval A passes 5/5 frames, no bright extra ghosts |
+| VL 55 end to end | 10-20 min | ~65 s: same Sigma 132 start, 5/6 observations, no bright extra ghosts |
+
 ## Findings so far (2026-12-01)
 
 - **Measure at the real light positions.** A ghost's position is not a fixed

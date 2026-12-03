@@ -17,12 +17,16 @@ positive cylinder) and changes only physical things:
 
 The stop of each frame comes from the reference (probe --light x,y,fnum).
 The optimiser is a small (1+8) evolution strategy: each generation writes
-8 variants and probes them in one flaresim_ghost_probe call (one thread per
-file, fast mode: only bright ghosts traced in full).  A phase stops after
-PATIENCE generations without improvement.  The score is match_ref.score().  Nothing here changes the engine.
+8 variants and probes them in one flaresim_ghost_probe call.  By default it
+runs the quick search (fast probe: only the bright ghosts traced in full;
+a phase stops after PATIENCE generations without a gain of MIN_GAIN; the
+geometry is searched once and every coating scored on it).  --full-search
+is the original: every ghost traced in full, every generation, once per
+coating.  The final check always traces every ghost in full.  The score is
+match_ref.score().  Nothing here changes the engine.
 
     python3 refine.py MEASURED.json SPEC.json APL50 START.lens -o OUT.lens \
-        [--bends none|matched|all] [--gens 60]
+        [--bends none|matched|all] [--gens 30] [--full-search]
 """
 
 import argparse
@@ -38,17 +42,28 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import match_ref  # noqa: E402
 
-PROBE = os.environ.get('FLARESIM_GHOST_PROBE',
-                       os.path.join(HERE, '..', '..', 'build', 'flaresim_ghost_probe'))
+def _find_probe():
+    exe = 'flaresim_ghost_probe' + ('.exe' if os.name == 'nt' else '')
+    build = os.path.join(HERE, '..', '..', 'build')
+    for p in (os.path.join(build, exe), os.path.join(build, 'Release', exe)):
+        if os.path.exists(p):
+            return os.path.normpath(p)
+    return os.path.normpath(os.path.join(build, exe))
+
+
+PROBE = os.environ.get('FLARESIM_GHOST_PROBE') or _find_probe()
 BEND_MAX = 0.15     # curvature change, fraction of the original
 MAX_ATTACH_LEN = 2.5   # attachment length (front surface to lens) / focal length
 MAX_STOP_OPEN = 1.3    # the stop may open at most this much past the start file's
 PENALTY = 1000.0       # per plausibility problem: such a lens is never kept
 SA_PER_R = 0.65     # a curved surface's semi-aperture must stay under this x |R|
-PATIENCE = 8        # stop a phase after this many generations without improvement
-# Fast probe during the search: every ghost is ranked with a cheap 16 x 16 pass and
-# only the bright ones are traced in full (the final check always traces in full).
-FAST_ARGS = ['--cheap', '16', '--full', '12', '--full-ratio', '100']
+PATIENCE = 6        # quick search: stop a phase after this many generations without an improvement of MIN_GAIN
+MIN_GAIN = 0.01     # (scores are ~1-30; one failed check costs 4)
+# Fast probe during the search: every ghost is estimated from its paraxial pupil
+# patch with a few real rays, then the 6 brightest and any within 30x of the
+# brightest are traced in full (the final check always traces every ghost in full).
+# On APL 50 and VL 55 variants this gives the same scores as the full trace.
+FAST_ARGS = ['--hybrid', '6', '--hybrid-fine', '5', '--hybrid-full', '6', '--full-ratio', '30']
 FAST = True
 
 
@@ -325,7 +340,7 @@ def optimise(model, ref, coating, gens, lam=8, seed=1, log=None, patience=None):
                   for _ in range(lam)]
             res = evaluate(model, xs, coating, ref, tmp)
             i = min(range(lam), key=lambda j: res[j][0])
-            if res[i][0] < best - (1e-3 if FAST else 0.0):
+            if res[i][0] < best - (MIN_GAIN if FAST else 0.0):
                 best, x = res[i][0], xs[i]
                 sigma = min(sigma * 1.5, 3.0)
                 stale = 0

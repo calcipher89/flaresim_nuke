@@ -46,8 +46,11 @@ import match_ref  # noqa: E402
 import refine  # noqa: E402
 
 # Quick-mode settings (see the README for how they were chosen).
-CHEAP_GRID = 16      # cheap pass: rays per side over the whole pupil, green only
-KEEP = 60            # lenses that go from the cheap pass to the full trace
+# Library estimate: each ghost's pupil patch located paraxially, then 4 x 4
+# real green rays there, zoomed onto the patch with 4 x 4 more; ghosts with
+# too few rays to trust are flagged and left out of the estimate's score.
+QUICK_ARGS = ['--hybrid', '4', '--hybrid-fine', '4', '--hybrid-mark']
+KEEP = 60            # lenses that go from the estimate to the fast probe
 SHORTLIST = 12       # re-probed at higher quality before choosing starts
 # Full-mode settings: the original stage 3 recipe.
 FULL_SHORTLIST = 60
@@ -129,6 +132,40 @@ def probe(paths, ref, args):
     return [json.loads(l) for l in out.splitlines() if l.strip()]
 
 
+def trusted(e):
+    """Entry without the ghosts the quick estimate flagged as unreliable."""
+    if 'lights' not in e:
+        return e
+    e = dict(e)
+    e['lights'] = [dict(L, ghosts=[g for g in L['ghosts'] if g[10] >= 0]) for L in e['lights']]
+    return e
+
+
+def probe_dedup(paths, ref, args):
+    """probe() for the estimate only: a frame with the same stop as an earlier
+    one and its light within 1 % of frame width of it (APL 50 frames 47 and
+    48) reuses that frame's probe.  Its ghosts move by well under the 3 %
+    position tolerance."""
+    frames = ref['frames']
+    uniq, idx = [], []
+    for f in frames:
+        for j, u in enumerate(uniq):
+            if u['fnum'] == f['fnum'] and abs(u['light'][0] - f['light'][0]) < 0.01 and \
+                    abs(u['light'][1] - f['light'][1]) < 0.01:
+                idx.append(j)
+                break
+        else:
+            idx.append(len(uniq))
+            uniq.append(f)
+    if len(uniq) == len(frames):
+        return probe(paths, ref, args)
+    out = probe(paths, dict(ref, frames=uniq), args)
+    for e in out:
+        if e.get('lights'):
+            e['lights'] = [e['lights'][j] for j in idx]
+    return out
+
+
 def ranked(ref, entries, labels_only=False):
     """[(score, n_pass - 3 * bright extras, file)] best first."""
     res = []
@@ -176,23 +213,24 @@ def main(argv=None):
     ap.add_argument('--bends', choices=('none', 'matched', 'all'), default='matched')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--setup-only', action='store_true', help='make the cached library variants and stop')
+    ap.add_argument('--library-limit', type=int, default=0, help=argparse.SUPPRESS)   # testing: first N lenses
     a = ap.parse_args(argv)
     quick = a.mode == 'quick'
     t_all = time.time()
     lib = library(a.squeeze, (0, 1) if not quick else (0,))
     if a.setup_only:
         return
+    if a.library_limit:
+        lib = {c: p[:a.library_limit] for c, p in lib.items()}
     ref = match_ref.load_ref(a.measured, a.spec, a.lens_key)
     n_refine = a.refine if a.refine is not None else (1 if quick else FULL_REFINE)
 
     t0 = time.time()
     if quick:
-        cheap = probe(lib[0], ref, ['--cheap', str(CHEAP_GRID), '--full', '0', '--full-ratio', '0',
-                                    '--coarse', '24', '--grid', '12'])
-        lb = ranked(ref, cheap, labels_only=True)
+        est = probe_dedup(lib[0], ref, QUICK_ARGS)
+        lb = ranked(ref, [trusted(e) for e in est])
         keep = [r[2] for r in lb[:a.keep]]
-        log('library pass, cheap: %d lenses in %.1f s, %d kept (labels-only score <= %.2f)'
-            % (len(lb), time.time() - t0, len(keep), lb[min(len(lb), a.keep) - 1][0]))
+        log('library pass, estimate: %d lenses in %.1f s, best %d kept' % (len(lb), time.time() - t0, len(keep)))
         t1 = time.time()
         # The full trace of the survivors, both coatings (coating changes
         # how bright ghosts are, so it matters for the extra-ghost check).
@@ -200,9 +238,11 @@ def main(argv=None):
         c1 = library(a.squeeze, (1,), sources=[os.path.join(src_dir, base_name(p) + '.lens') for p in keep])[1]
         c1_by_base = {base_name(p): p for p in c1}
         files = keep + [c1_by_base[base_name(p)] for p in keep if base_name(p) in c1_by_base]
-        db = probe(files, ref, ['--coarse', '24', '--grid', '12'])
+        # Bright ghosts traced in full, the rest estimated (refine's fast probe,
+        # which scores like the full trace).
+        db = probe(files, ref, refine.FAST_ARGS + ['--coarse', '24', '--grid', '12'])
         res = ranked(ref, db)
-        log('library pass, full trace: %d lenses in %.1f s' % (len(res), time.time() - t1))
+        log('library pass, bright ghosts traced in full: %d lenses in %.1f s' % (len(res), time.time() - t1))
         n_short = SHORTLIST
     else:
         files = lib[0] + lib[1]
@@ -213,8 +253,13 @@ def main(argv=None):
 
     t1 = time.time()
     short = shortlist(res, n_short)
-    db2 = probe(short, ref, ['--coarse', '40', '--grid', '20'])
+    db2 = probe(short, ref, (refine.FAST_ARGS if quick else []) + ['--coarse', '40', '--grid', '20'])
     res2 = ranked(ref, db2)
+    # Starts: most passing observations (minus 3 per bright extra ghost)
+    # first, then score, as the stage 3 runs chose them.
+    res2.sort(key=lambda r: (-r[1], r[0]))
+    for s, p, f in res2[:6]:
+        log('  %7.2f  %+d  %s' % (s, p, os.path.basename(f)))
     starts, seen = [], set()
     for s, _p, f in res2:
         if base_name(f) not in seen:
