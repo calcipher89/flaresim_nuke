@@ -71,6 +71,8 @@ RAYS_COUNT = 40
 RAYS_COUNTS = (4, 12, 40)   # rays counts tried by the spike fit
 CLIP_R_MAX = 15.0         # px: a bigger clipped core can't be told from the haze
 VEIL_PENALTY = 25.0       # weight of the rays' lift of the all-round veil
+MAX_STAR_TINT = 2.0       # Starburst Tint: largest channel over smallest
+MAX_HAZE_TINT = 3.0       # Haze Tint: largest channel over smallest
 MAX_CORE_TINT = 5.0       # Haze Core Tint above this is treated as a wrong Haze Shape
 
 
@@ -255,6 +257,13 @@ def fit_haze_core(cx, aspects, spike_dirs, report):
                 continue
             coef = np.array(coef)
             if np.any(coef[:, 1] > MAX_CORE_TINT * np.maximum(coef[:, 0], 1e-9)):
+                continue
+            # a strongly tinted core bloom turns into a coloured blob when a shot's haze is
+            # weaker than the base shot's: the core's colour belongs in Haze Core Tint
+            sb = coef[:, 2]
+            if sb.max() > 0 and sb.max() > MAX_STAR_TINT * max(sb.min(), 1e-9):
+                continue
+            if coef[:, 0].max() > MAX_HAZE_TINT * max(coef[:, 0].min(), 1e-9):
                 continue
             if best is None or err < best[0]:
                 best = (err, r, sh, a, key, coef)
@@ -463,6 +472,32 @@ def streak_profile(img, light, step=20, dmax=900, half=30):
     return out
 
 
+STREAK_EDGES = (2, 4, 8, 16)   # the override's 4th value: 2 = soft exponential bar, 16 = flat bar
+
+
+def streak_norm(e):
+    """ghost_streaks.cpp: a bar of edge e holds along(e) x length x across(e) x sigma times its peak."""
+    return 2 * math.gamma(1 + 2 / e) * 2 ** (1 + 1 / e) * math.gamma(1 + 1 / e)
+
+
+def streak_shape(ds, pk):
+    """Edge, 1/e length (px) and peak at the light of the bar exp(-(d / L)^(e / 2)) that best
+    fits the streak's peak profile (distances ds px, log error, points above zero only)."""
+    ds = np.asarray(ds, float)
+    pk = np.asarray(pk, float)
+    ok = pk > max(pk.max() * 0.03, 1e-4)
+    best = None
+    for e in STREAK_EDGES:
+        for L in np.geomspace(60, 3000, 80):
+            m = np.exp(-(ds[ok] / L) ** (e / 2))
+            la = np.log(pk[ok]) - np.log(m)
+            A = float(np.exp(np.median(la)))
+            err = float(np.mean((la - np.log(A)) ** 2))
+            if best is None or err < best[0]:
+                best = (err, e, float(L), A)
+    return best[1], best[2], best[3]
+
+
 def fit_streak(cx, pair, report, calib=None):
     """Thickness / length / colour of the light row's streak -> ghost override text."""
     resid = cx.ref - cx.base - cx.render('haze') - cx.render('starburst')
@@ -479,14 +514,8 @@ def fit_streak(cx, pair, report, calib=None):
     if inner < 5 * np.median(np.abs(pk_d[-5:])) and inner < 0.01:
         report['streak'] = {'fitted': False, 'why': 'streak too faint'}
         return None
-    last = int(np.nonzero(plateau)[0].max())
-    L = float(ds[-1])
-    for j in range(last, len(ds)):
-        if pk_d[j] < inner / math.e:
-            # interpolate the 1/e crossing
-            d0, d1, v0, v1 = ds[j - 1], ds[j], pk_d[j - 1], pk_d[j]
-            L = float(d0 + (v0 - inner / math.e) / max(v0 - v1, 1e-9) * (d1 - d0))
-            break
+    # along the bar: soft exponential tail or flat bar with a sharp end, whichever fits
+    edge, L, peak0 = streak_shape(ds, pk_d)
     pts = [p for p in prof if p[0] in [d for d, pl in zip(ds, plateau) if pl]]
     # thickness away from the core, where the glare's slope doesn't widen the bar
     far = [p for p in prof if 100 <= p[0] <= max(L, 140) and p[1] > 0]
@@ -496,7 +525,7 @@ def fit_streak(cx, pair, report, calib=None):
     dy = float(np.median([p[4] for p in pts]))
     # ghost_streaks.cpp: with edge 16 the bar is flat-topped across (FWHM ~ 2.04 sigma) and
     # along it falls to 1/e at `length`; both are fractions of the diagonal.
-    sigma_px = max(fwhm / 2.04, 0.5)
+    sigma_px = max(fwhm / (2 * (2 * math.log(2)) ** (1 / edge)), 0.5)
     diag = math.hypot(*cx.size)
     rgb = np.median(np.array([p[3] for p in pts]), 0)
     col = rgb / max(rgb[1], 1e-9)
@@ -505,17 +534,18 @@ def fit_streak(cx, pair, report, calib=None):
     if calib:
         # calib = peak x length_px x sigma_px of a streak with g = 1 (one Nuke render): the
         # streak keeps the ghost's light, so peak is proportional to g / (length x sigma).
-        g = inner * (length * diag) * max(thick * diag, 0.5) / calib
+        # the calibration bar has edge 16; another edge spreads the light differently
+        g = peak0 * (length * diag) * max(thick * diag, 0.5) / calib * streak_norm(edge) / streak_norm(16)
         flag = 'calibrated'
     else:
         g = 1.0
         flag = 'gain NOT calibrated: needs one Nuke render with streak g=1'
-    text = '%s streak=%.4g,%.4g,%.4g,16 streak_color=%.3f,%.3f,%.3f' % (
-        pair, g, length, thick, col[0], col[1], col[2])
+    text = '%s streak=%.4g,%.4g,%.4g,%d streak_color=%.3f,%.3f,%.3f' % (
+        pair, g, length, thick, edge, col[0], col[1], col[2])
     if abs(dy) >= 2:
         text += ' offset=0,%g' % -dy        # the override's offset is +y up
     report['streak'] = {'fitted': True, 'override': text, 'peak_inner': float(inner), 'fwhm_px': fwhm,
-                        'dy_px': dy, 'length_px': L, 'gain': flag}
+                        'dy_px': dy, 'length_px': L, 'edge': edge, 'peak0': peak0, 'gain': flag}
     return text
 
 
@@ -558,9 +588,14 @@ def fit_shot(look_knobs, ref, base, cal, light, mask, fov, size, light_rgb, base
             if ' streak=' in part:
                 v = [float(x) for x in part.split(' streak=')[1].split()[0].split(',')]
                 g, l, t = v[0], v[1], v[2]
+                e = v[3] if len(v) > 3 else 16
                 diag = math.hypot(*size)
                 C = streak_calibration(base, cal, size)
-                pred_in = g * C / ((l * diag) * max(t * diag, 0.5)) * fg / base_flare_gain
+                p0 = g * C / ((l * diag) * max(t * diag, 0.5)) * streak_norm(16) / streak_norm(e)
+                # the same plateau measure as streak_inner(), on the model's profile
+                ds = np.arange(40, 901, 20.0)
+                pk = p0 * np.exp(-(ds / (l * diag)) ** (e / 2))
+                pred_in = float(np.median(pk[pk >= pk.max() / 2])) * fg / base_flare_gain
         if ref_in and pred_in:
             k_streak = ref_in / pred_in
             out['flare_gain'] = round(fg * k_streak, 3)
