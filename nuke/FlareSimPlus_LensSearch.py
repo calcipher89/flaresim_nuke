@@ -340,8 +340,12 @@ def build(g):
         k = nuke.String_Knob(name, name)
         k.setFlag(nuke.INVISIBLE)
         g.addKnob(k)
-    g['knobChanged'].setValue('import FlareSimPlus_LensSearch as L; L.knob_changed()')
-    g['onCreate'].setValue('import FlareSimPlus_LensSearch as L; L.on_create()')
+    # A script with this node must still open (and render on a farm) where the
+    # Lens Search isn't installed: the callbacks skip when the module is missing.
+    g['knobChanged'].setValue('try:\n    import FlareSimPlus_LensSearch as L\nexcept ImportError:\n    L = None\n'
+                              'if L:\n    L.knob_changed()')
+    g['onCreate'].setValue('try:\n    import FlareSimPlus_LensSearch as L\nexcept ImportError:\n    L = None\n'
+                           'if L:\n    L.on_create()')
     refresh_slots(g)
 
 
