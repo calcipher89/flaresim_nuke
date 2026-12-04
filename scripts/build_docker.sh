@@ -103,6 +103,7 @@ for V in $VERSIONS; do
         BUILT="${REPO_DIR}/build/docker-nuke${V}${SUFFIX}"
         mkdir -p "${OUT}"
         cp "${BUILT}/${PLUGIN}.so" "${BUILT}/${PLUGIN}3D.so" "${BUILT}/flaresim_preview.so" "${OUT}/"
+        cp "${BUILT}/flaresim_ghost_probe" "${OUT}/"
         echo "  OK -> ${OUT}"
         succeeded+=("${V}")
     else

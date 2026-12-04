@@ -25,6 +25,16 @@ run by hand with flaresim_ghost_probe, shortlist.py and refine.py):
     python3 search.py MEASURED.json SPEC.json APL50 -o APL50.lens --focal 50
     python3 search.py MEASURED.json SPEC.json APL50 -o APL50.lens --mode full
 
+For a front end (the FlareSim+ Lens Search node in Nuke):
+  --progress   prints `@progress {"stage", "label", "stage_frac", "frac"}`
+               lines on stdout as the search runs (frac 0-1 over the whole run).
+  --json PATH  writes the result (or the error) as JSON: status, the files,
+               per-observation rows with the reference and the lens's ghost,
+               the extra ghosts, runner-up starts and per-stage timings.
+
+Installed next to the plugin (lens_match/ folder) the library is found in
+../lenses/lens_files; FLARESIM_LENS_MATCH_LIBRARY overrides it.
+
 Nothing here changes the engine or the plugin.
 """
 
@@ -37,12 +47,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, '..', '..'))
 sys.path.insert(0, HERE)
-sys.path.insert(0, os.path.join(REPO, 'lenses'))
+sys.path.insert(0, os.path.join(REPO, 'lenses'))   # make_anamorphic (in the repo; installed, it sits in HERE)
 import match_ref  # noqa: E402
 import refine  # noqa: E402
 
@@ -63,6 +74,67 @@ FULL_REFINE = 4
 
 def log(s):
     print(s, file=sys.stderr, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Progress (--progress)
+# ---------------------------------------------------------------------------
+# Share of the run per stage, from the Rainbow-PC timings (quick: estimate
+# 18.5 s, library 7.6, shortlist 2.1, refine 4.4, final check ~1).
+STAGE_WEIGHTS = {
+    'quick': [('estimate', 'Estimate', 0.55), ('library', 'Library', 0.23), ('shortlist', 'Shortlist', 0.07),
+              ('refine', 'Refine', 0.12), ('final', 'Final check', 0.03)],
+    'full': [('library', 'Library', 0.45), ('shortlist', 'Shortlist', 0.15), ('refine', 'Refine', 0.37),
+             ('final', 'Final check', 0.03)],
+}
+
+
+class Progress:
+    def __init__(self, mode, enabled):
+        self.enabled = enabled
+        self.stages = STAGE_WEIGHTS[mode]
+        self.stage = None
+        self.last = 0.0
+        self.lock = threading.Lock()
+
+    def emit(self, stage, frac=0.0, label=None):
+        """stage 'setup' runs before the search and has its own 0-1 bar."""
+        if not self.enabled:
+            return
+        frac = min(max(frac, 0.0), 1.0)
+        if stage == 'setup':
+            total, name = frac, 'Setup'
+        else:
+            total, name = 0.0, stage
+            for key, nm, w in self.stages:
+                if key == stage:
+                    total += w * frac
+                    name = nm
+                    break
+                total += w
+        with self.lock:
+            now = time.time()
+            if stage == self.stage and frac < 1.0 and now - self.last < 0.2:
+                return
+            self.stage, self.last = stage, now
+            print('@progress ' + json.dumps({'stage': stage, 'label': label or name,
+                                            'stage_frac': round(frac, 4), 'frac': round(total, 4)}),
+                  flush=True)
+
+
+PROGRESS = Progress('quick', False)
+
+
+def library_dir():
+    """The spherical lens library: FLARESIM_LENS_MATCH_LIBRARY, the repo's
+    lenses/lens_files, or the installed plugin's lenses/lens_files."""
+    d = os.environ.get('FLARESIM_LENS_MATCH_LIBRARY')
+    if d:
+        return d
+    for d in (os.path.join(REPO, 'lenses', 'lens_files'), os.path.join(HERE, '..', 'lenses', 'lens_files')):
+        if os.path.isdir(d):
+            return os.path.normpath(d)
+    raise RuntimeError('lens library not found next to %s (set FLARESIM_LENS_MATCH_LIBRARY)' % HERE)
 
 
 def cache_dir():
@@ -93,7 +165,7 @@ def _make_one(job):
 def library(squeeze, coatings, sources=None, workers=None):
     """Anamorphic variants of the library lenses, made on first use and cached.
     Returns {coating: [paths]} in library order."""
-    src_dir = os.path.join(REPO, 'lenses', 'lens_files')
+    src_dir = library_dir()
     sources = sources or sorted(os.path.join(src_dir, f) for f in os.listdir(src_dir) if f.endswith('.lens'))
     d = os.path.join(cache_dir(), 'ana_sq%g' % squeeze)
     os.makedirs(d, exist_ok=True)
@@ -110,8 +182,12 @@ def library(squeeze, coatings, sources=None, workers=None):
     if todo:
         t0 = time.time()
         log('one-time setup: making %d attachment variants in %s ...' % (len(todo), d))
+        done = []
+        PROGRESS.emit('setup', 0.0, 'One-time setup (%d lens variants)' % len(todo))
         with cf.ProcessPoolExecutor(max_workers=workers) as ex:
-            done = list(ex.map(_make_one, todo, chunksize=16))
+            for r in ex.map(_make_one, todo, chunksize=16):
+                done.append(r)
+                PROGRESS.emit('setup', len(done) / len(todo), 'One-time setup (%d lens variants)' % len(todo))
         bad = [j[1] for j, r in zip(todo, done) if r is None]
         if bad:
             with open(skip_path, 'a') as f:
@@ -120,7 +196,37 @@ def library(squeeze, coatings, sources=None, workers=None):
     return {c: [p for p in ps if os.path.exists(p)] for c, ps in out.items()}
 
 
-def probe(paths, ref, args):
+def run_probe(cmd, stage=None):
+    """Run flaresim_ghost_probe; with a stage and --progress, its own
+    progress (done/total jobs on stderr) drives that stage's bar."""
+    if stage is None or not PROGRESS.enabled:
+        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+    p = subprocess.Popen(cmd + ['--progress'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    err = []
+
+    def read_err():
+        for line in p.stderr:
+            w = line.split()
+            if len(w) == 3 and w[0] == 'progress':
+                try:
+                    d, t = int(w[1]), int(w[2])
+                except ValueError:
+                    continue
+                if t > 0:
+                    PROGRESS.emit(stage, d / t)
+            else:
+                err.append(line)
+    th = threading.Thread(target=read_err, daemon=True)
+    th.start()
+    out = p.stdout.read()
+    p.wait()
+    th.join()
+    if p.returncode:
+        raise subprocess.CalledProcessError(p.returncode, cmd, out, ''.join(err))
+    return out
+
+
+def probe(paths, ref, args, stage=None):
     """flaresim_ghost_probe at the reference's lights; returns entries in order."""
     if not paths:
         return []
@@ -130,7 +236,7 @@ def probe(paths, ref, args):
     try:
         cmd = [refine.PROBE, '--fov', str(ref['fov']), '--aspect', str(ref['aspect']), '--top', '0'] + \
             args + match_ref.ref_lights(ref) + ['--list', lst]
-        out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
+        out = run_probe(cmd, stage)
     finally:
         os.remove(lst)
     return [json.loads(l) for l in out.splitlines() if l.strip()]
@@ -146,7 +252,7 @@ def trusted(e):
     return e
 
 
-def probe_dedup(paths, ref, args):
+def probe_dedup(paths, ref, args, stage=None):
     """probe() for the estimate only: a frame with the same stop as an earlier
     one and its light within 1 % of frame width of it (APL 50 frames 47 and
     48) reuses that frame's probe.  Its ghosts move by well under the 3 %
@@ -163,8 +269,8 @@ def probe_dedup(paths, ref, args):
             idx.append(len(uniq))
             uniq.append(f)
     if len(uniq) == len(frames):
-        return probe(paths, ref, args)
-    out = probe(paths, dict(ref, frames=uniq), args)
+        return probe(paths, ref, args, stage)
+    out = probe(paths, dict(ref, frames=uniq), args, stage)
     for e in out:
         if e.get('lights'):
             e['lights'] = [e['lights'][j] for j in idx]
@@ -231,6 +337,49 @@ def base_name(path):
     return os.path.basename(path).rsplit('__c', 1)[0]
 
 
+def obs_rows(ref, entry):
+    """match_ref.check rows with the reference ghost and the lens's ghost
+    (positions and sizes in frame widths), for --json."""
+    _n_ok, _n, rows, _bad = match_ref.check(ref, entry)
+    _c, det = match_ref.score(ref, entry, detail=True)
+    obs = {}
+    for lab, lst in ref['labels'].items():
+        for o in lst:
+            obs[(lab, ref['frames'][o['fi']]['on'])] = o
+    fi_of = {f['on']: fi for fi, f in enumerate(ref['frames'])}
+    out = []
+    for lab, on, k, pe, sr, ar, rv, ok in rows:
+        o = obs.get((lab, on), {})
+        c = det['tabs'][fi_of[on]].get(k) if det and k else None
+        out.append({
+            'label': lab, 'frame': on, 'pair': '%d-%d' % k if k else None, 'ok': bool(ok),
+            'pos_err': pe, 'size_ratio': sr, 'aspect_ratio': ar,
+            'rel_vis': rv, 'ref': {'pos': list(o.get('pos') or []), 'size': o.get('size'), 'aspect': o.get('aspect')},
+            'lens': {'pos': list(c['pos']), 'size': c['size'], 'aspect': c['aspect'], 'rgb': list(c['rgb'])} if c else None,
+        })
+    return out
+
+
+def extras_json(ref, entry):
+    _n_ok, _n, _rows, bad = match_ref.check(ref, entry)
+    _c, det = match_ref.score(ref, entry, detail=True)
+    out = []
+    for fi, k, r in sorted(det['extras'] if det else [], key=lambda e: -e[2]):
+        c = det['tabs'][fi].get(k, {})
+        out.append({'frame': ref['frames'][fi]['on'], 'pair': '%d-%d' % k, 'brighter': r,
+                    'bright': (fi, k, r) in bad, 'pos': list(c.get('pos', ())), 'size': c.get('size')})
+    return out
+
+
+def write_json(path, data):
+    if not path:
+        return
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
     ap.add_argument('measured')
@@ -248,12 +397,33 @@ def main(argv=None):
     ap.add_argument('--bends', choices=('none', 'matched', 'all'), default='matched')
     ap.add_argument('--seed', type=int, default=1)
     ap.add_argument('--setup-only', action='store_true', help='make the cached library variants and stop')
+    ap.add_argument('--progress', action='store_true', help='print @progress JSON lines on stdout')
+    ap.add_argument('--json', help='write the result (or the error) to this JSON file')
     ap.add_argument('--library-limit', type=int, default=0, help=argparse.SUPPRESS)   # testing: first N lenses
     a = ap.parse_args(argv)
+    global PROGRESS
+    PROGRESS = Progress(a.mode, a.progress)
+    try:
+        return run(a)
+    except SystemExit:
+        raise
+    except Exception as e:   # the front end shows this; the traceback goes to the log
+        import traceback
+        traceback.print_exc()
+        detail = getattr(e, 'stderr', None)
+        write_json(a.json, {'status': 'error', 'message': '%s: %s' % (type(e).__name__, e),
+                            'detail': detail or '', 'mode': a.mode})
+        sys.exit(2)
+
+
+def run(a):
     quick = a.mode == 'quick'
     t_all = time.time()
+    times = {}
     lib = library(a.squeeze, (0, 1) if not quick else (0,))
+    times['setup'] = time.time() - t_all
     if a.setup_only:
+        write_json(a.json, {'status': 'setup', 'seconds': times['setup']})
         return
     if a.library_limit:
         lib = {c: p[:a.library_limit] for c, p in lib.items()}
@@ -262,36 +432,45 @@ def main(argv=None):
 
     t0 = time.time()
     if quick:
+        PROGRESS.emit('estimate', 0.0)
         eref = estimate_ref(ref, ESTIMATE_FRAMES)
-        est = probe_dedup(lib[0], eref, QUICK_ARGS)
+        est = probe_dedup(lib[0], eref, QUICK_ARGS, stage='estimate')
         lb = ranked(eref, est, score_only=True)
         keep = [r[2] for r in lb[:a.keep]]
+        times['estimate'] = time.time() - t0
         log('library pass, estimate (frames %s): %d lenses in %.1f s, best %d kept'
             % (' '.join(str(f['on']) for f in eref['frames']), len(lb), time.time() - t0, len(keep)))
         t1 = time.time()
+        PROGRESS.emit('library', 0.0)
         # The full trace of the survivors, both coatings (coating changes
         # how bright ghosts are, so it matters for the extra-ghost check).
-        src_dir = os.path.join(REPO, 'lenses', 'lens_files')
+        src_dir = library_dir()
         c1 = library(a.squeeze, (1,), sources=[os.path.join(src_dir, base_name(p) + '.lens') for p in keep])[1]
         c1_by_base = {base_name(p): p for p in c1}
         files = keep + [c1_by_base[base_name(p)] for p in keep if base_name(p) in c1_by_base]
         # Bright ghosts traced in full, the rest estimated (refine's fast probe,
         # which scores like the full trace).
-        db = probe(files, ref, refine.FAST_ARGS + ['--coarse', '24', '--grid', '12'])
+        db = probe(files, ref, refine.FAST_ARGS + ['--coarse', '24', '--grid', '12'], stage='library')
         res = ranked(ref, db)
+        times['library'] = time.time() - t1
         log('library pass, bright ghosts traced in full: %d lenses in %.1f s' % (len(res), time.time() - t1))
         n_short = SHORTLIST
     else:
+        PROGRESS.emit('library', 0.0)
         files = lib[0] + lib[1]
-        db = probe(files, ref, ['--coarse', '24', '--grid', '12'])
+        db = probe(files, ref, ['--coarse', '24', '--grid', '12'], stage='library')
         res = ranked(ref, db)
+        times['library'] = time.time() - t0
         log('library pass, full trace: %d lenses in %.1f s' % (len(res), time.time() - t0))
         n_short = FULL_SHORTLIST
+    n_library = len(res)
 
     t1 = time.time()
+    PROGRESS.emit('shortlist', 0.0)
     short = shortlist(res, n_short)
     # The shortlist is traced in full (quick: at the library pass's quality).
-    db2 = probe(short, ref, ['--coarse', '24', '--grid', '16'] if quick else ['--coarse', '40', '--grid', '20'])
+    db2 = probe(short, ref, ['--coarse', '24', '--grid', '16'] if quick else ['--coarse', '40', '--grid', '20'],
+                stage='shortlist')
     res2 = ranked(ref, db2)
     # Starts: most passing observations (minus 3 per bright extra ghost)
     # first, then score, as the stage 3 runs chose them.
@@ -305,45 +484,85 @@ def main(argv=None):
             starts.append((s, f))
         if len(starts) >= n_refine:
             break
+    times['shortlist'] = time.time() - t1
     log('shortlist: %d lenses re-probed in %.1f s; refining %s'
         % (len(short), time.time() - t1, ', '.join('%s (%.2f)' % (os.path.basename(f), s) for s, f in starts)))
 
     results = []
     base_out = a.output[:-5] if a.output.endswith('.lens') else a.output
+    t_ref, t_final = time.time(), 0.0
     with tempfile.TemporaryDirectory() as tmp:
         for k, (s0, start) in enumerate(starts):
             t2 = time.time()
+            gens = [0]
+
+            def refine_log(msg, k=k):
+                # A phase stops early once it stops improving, so the bar
+                # creeps towards the end of this start's share.
+                if msg.lstrip().startswith('gen'):
+                    gens[0] += 1
+                    PROGRESS.emit('refine', (k + 1 - math.exp(-gens[0] / 15.0)) / len(starts),
+                                  'Refine %s' % base_name(start))
+            PROGRESS.emit('refine', k / len(starts), 'Refine %s' % base_name(start))
             try:
-                best = refine.refine(ref, start, quick=quick, bends=a.bends, seed=a.seed, log=None)
+                best = refine.refine(ref, start, quick=quick, bends=a.bends, seed=a.seed, log=refine_log)
             except ValueError as e:
                 log('  skip %s: %s' % (os.path.basename(start), e))
                 continue
             out = os.path.join(tmp, 'r%d.lens' % k)
+            t3 = time.time()
+            PROGRESS.emit('final', k / len(starts), 'Final check %s' % base_name(start))
             paths, desc, merged, problems = refine.save(
                 ref, best, start, out, a.lens_key, os.path.basename(a.measured), a.focal,
                 '%s search (search.py), seed %d, bends %s' % (a.mode, a.seed, a.bends))
+            t_final += time.time() - t3
             n_ok, n, _rows, bad = match_ref.check(ref, merged)
             ok = n_ok == n and not bad and not problems
             log('  refined %s: score %.2f -> %.2f, %d/%d observations, %d bright extras, %s (%.1f s)'
                 % (os.path.basename(start), s0, best[0], n_ok, n, len(bad),
                    'PASS' if ok else 'fail', time.time() - t2))
-            results.append(((not ok, -(n_ok - 3 * len(bad)), best[0]), k, start, paths, desc, merged, problems))
+            results.append(((not ok, -(n_ok - 3 * len(bad)), best[0]), k, start, paths, desc, merged, problems,
+                            (n_ok, n, len(bad), best[0], s0)))
         if not results:
             log('no lens could be refined')
+            write_json(a.json, {'status': 'error', 'message': 'no lens could be refined', 'mode': a.mode})
             sys.exit(1)
         results.sort(key=lambda r: (r[0], r[1]))
-        _key, k, start, tmp_paths, desc, merged, problems = results[0]
+        _key, k, start, tmp_paths, desc, merged, problems, stats = results[0]
         paths = []
         for p in tmp_paths:   # r<k>_T2.8.lens -> <output>_T2.8.lens (or <output>.lens)
             rest = os.path.basename(p)[len('r%d' % k):]
             dst = base_out + rest if rest != '.lens' else a.output
             shutil.copyfile(p, dst)
             paths.append(dst)
+    times['refine'] = time.time() - t_ref - t_final
+    times['final'] = t_final
+    PROGRESS.emit('final', 1.0, 'Done')
+    n_ok, n, n_bad, score, s0 = stats
+    status = 'pass' if (n_ok == n and not n_bad and not problems) else 'fail'
+    stops = sorted(set(f['fnum'] for f in ref['frames'] if f['fnum'] > 0))
+    # refine.save writes one file per stop, in stop order (or one file when no stop is known).
+    file_stops = [{'path': os.path.abspath(p), 'stop': N} for N, p in zip(stops or [None], paths)]
+    total = time.time() - t_all
+    write_json(a.json, {
+        'status': status, 'mode': a.mode, 'lens_key': a.lens_key,
+        'start': base_name(start), 'start_file': start, 'description': desc,
+        'files': file_stops, 'n_pass': n_ok, 'n_obs': n, 'bright_extras': n_bad, 'problems': list(problems),
+        'score': score, 'start_score': s0,
+        'observations': obs_rows(ref, merged), 'extras': extras_json(ref, merged),
+        'frames': [{'on': f['on'], 'light': list(f['light']), 'stop': f['fnum']} for f in ref['frames']],
+        'refined': [{'start': base_name(r[2]), 'n_pass': r[7][0], 'n_obs': r[7][1], 'bright_extras': r[7][2],
+                     'score': r[7][3], 'pass': not r[0][0]} for r in results],
+        'runner_ups': [{'lens': base_name(f), 'coating': f.rsplit('__c', 1)[-1][:-5] if '__c' in f else '',
+                        'score': s, 'n_pass_minus_extras': p} for s, p, f in res2[:8]],
+        'library_size': n_library, 'times': times, 'seconds': total,
+        'check': match_ref.fmt_check(ref, merged),
+    })
     print('start: %s' % os.path.basename(start))
     print(desc)
     print('files: ' + ', '.join(os.path.basename(p) for p in paths))
     print(match_ref.fmt_check(ref, merged))
-    print('search time: %.1f s (%s mode)' % (time.time() - t_all, a.mode))
+    print('search time: %.1f s (%s mode)' % (total, a.mode))
     if problems:
         sys.exit(1)
 

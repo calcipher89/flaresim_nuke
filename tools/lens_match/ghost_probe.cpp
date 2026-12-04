@@ -61,6 +61,7 @@
 //   --paraxial N, --prune R, --cheap N, --pupil-box: experiments kept for
 //                comparison (see the README); not used by the search.
 //   --profile    time split to stderr (summed over threads).
+//   --progress   "progress <done> <total>" lines on stderr while it runs.
 // Work is split into (lens, light) jobs, and for the full trace of few lenses
 // also into chunks of ghost pairs, so every core is used.
 // ============================================================================
@@ -106,6 +107,8 @@ float g_hybrid_gate = 0.0f;   // --hybrid-gate R: retry/zoom only ghosts with pa
 int g_hybrid_fine_low = 0;    // --hybrid-fine-low n: fine grid for the ghosts --hybrid-gate leaves out (experiment)
 float g_hybrid_fallback = 0.0f;   // --hybrid-fallback F: trace a lens in full when more than F of its boxes find nothing
 float g_unsure_mult = 10.0f;  // --unsure-mult: few-ray estimates rank this much brighter for --hybrid-full
+bool g_progress = false;   // --progress: done/total jobs on stderr for a progress bar
+std::atomic<long long> g_done{0}, g_total{0};
 bool g_pupil_box = false; // --pupil-box: search each ghost's pupil patch only where light reaches the stop
 std::atomic<long long> g_ns_filter{0}, g_ns_coarse{0}, g_ns_fine{0}, g_traces_coarse{0}, g_traces_fine{0};
 std::atomic<long long> g_pairs{0}, g_pairs_hit{0};
@@ -735,6 +738,7 @@ int main(int argc, char** argv)
         else if (a == "--grid" && i + 1 < argc) grid = atoi(argv[++i]);
         else if (a == "--top" && i + 1 < argc) top = atoi(argv[++i]);
         else if (a == "--profile") g_profile = true;
+        else if (a == "--progress") g_progress = true;
         else if (a == "--pupil-box") g_pupil_box = true;
         else if (a == "--paraxial" && i + 1 < argc) g_paraxial = atoi(argv[++i]);
         else if (a == "--hybrid" && i + 1 < argc) g_hybrid = atoi(argv[++i]);
@@ -823,12 +827,30 @@ int main(int argc, char** argv)
     auto parallel = [&](size_t n, const std::function<void(size_t)>& fn)
     {
         std::atomic<size_t> next{0};
-        auto run = [&]() { for (size_t k; (k = next++) < n;) fn(k); };
+        auto run = [&]() { for (size_t k; (k = next++) < n;) { fn(k); ++g_done; } };
         std::vector<std::thread> th;
         for (int t = 1; t < std::min<int>(nt, (int)n); ++t) th.emplace_back(run);
         run();
         for (auto& t : th) t.join();
     };
+
+    // --progress: "progress <done> <total>" on stderr every quarter second
+    // (lens setups, then (lens, light) jobs), for the Nuke node's progress bar.
+    std::atomic<bool> finished{false};
+    std::thread reporter;
+    if (g_progress)
+    {
+        g_total = files.size() * (1 + lights.size());
+        reporter = std::thread([&]() {
+            while (!finished)
+            {
+                fprintf(stderr, "progress %lld %lld\n", (long long)g_done.load(), (long long)g_total.load());
+                fflush(stderr);
+                for (int i = 0; i < 25 && !finished; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+        });
+    }
+    struct StopReporter { std::atomic<bool>& f; std::thread& t; ~StopReporter() { f = true; if (t.joinable()) t.join(); } } stop_reporter{ finished, reporter };
 
     std::vector<LensJob> jobs(files.size());
     parallel(files.size(), [&](size_t fi)
@@ -899,6 +921,7 @@ int main(int argc, char** argv)
         chunks = std::max<size_t>(1, std::min<size_t>(64, (4 * (size_t)nt + units - 1) / units));
     }
     std::vector<std::vector<GhostFeat>> res(files.size() * NL * chunks);
+    g_total = files.size() + res.size();
     parallel(res.size(), [&](size_t k)
     {
         const size_t fi = k / (NL * chunks), li = (k / chunks) % NL, ch = k % chunks;

@@ -70,13 +70,23 @@ for NV in $NUKE_VERSIONS; do
     if [[ -n "${EDITION}" ]]; then
         python3 "${REPO_DIR}/scripts/make_edition.py" "${EDITION}" "${REPO_DIR}/nuke" "${PKG}"
     else
-        cp "${REPO_DIR}/nuke/menu.py" "${REPO_DIR}/nuke/FlareSimPlus_LensBrowser.py" "${REPO_DIR}/nuke/FlareSimPlus_Looks.py" "${REPO_DIR}/nuke/FlareSimPlus_Header.py" "${REPO_DIR}/nuke/FlareSimPlus_SelfTest.py" "${REPO_DIR}/nuke/FlareSimPlus_Log.py" "${REPO_DIR}/nuke/FlareSimPlus_Convert.py" "${REPO_DIR}/nuke/FlareSimPlus_Preview.py" "${PKG}/"
+        cp "${REPO_DIR}/nuke/menu.py" "${REPO_DIR}/nuke/FlareSimPlus_LensBrowser.py" "${REPO_DIR}/nuke/FlareSimPlus_Looks.py" "${REPO_DIR}/nuke/FlareSimPlus_Header.py" "${REPO_DIR}/nuke/FlareSimPlus_SelfTest.py" "${REPO_DIR}/nuke/FlareSimPlus_Log.py" "${REPO_DIR}/nuke/FlareSimPlus_Convert.py" "${REPO_DIR}/nuke/FlareSimPlus_Preview.py" "${REPO_DIR}/nuke/FlareSimPlus_LensSearch.py" "${REPO_DIR}/nuke/FlareSimPlus_GhostMeasure.py" "${PKG}/"
     fi
     cp -r "${REPO_DIR}/nuke/icons" "${PKG}/"
     cp -r "${REPO_DIR}/looks" "${PKG}/"
     cp -r "${REPO_DIR}/lenses/lens_files" "${REPO_DIR}/lenses/anamorphic" "${PKG}/lenses/"
     cp "${REPO_DIR}"/lenses/*.lens "${REPO_DIR}"/lenses/convert_*.py "${REPO_DIR}"/lenses/make_anamorphic.py "${PKG}/lenses/"
     cp "${REPO_DIR}/LICENSE" "${PKG}/"
+    # Lens Search: probe + search scripts in lens_match/ (see CMakeLists install rules).
+    PROBE="${SRC}/flaresim_ghost_probe"
+    [[ "${EXT}" == "dll" ]] && PROBE="${PROBE}.exe"
+    if [[ -f "${PROBE}" ]]; then
+        mkdir -p "${PKG}/lens_match"
+        cp "${PROBE}" "${PKG}/lens_match/"
+        cp "${REPO_DIR}"/tools/lens_match/{search,refine,match_ref,lens_match}.py "${REPO_DIR}/lenses/make_anamorphic.py" "${PKG}/lens_match/"
+    else
+        echo "  Nuke ${NV}: flaresim_ghost_probe not found — Lens Search will be off."
+    fi
 
     ZIP="${OUT_DIR}/${PKG_NAME}_v${VERSION}_Nuke${NV}_${OS}.zip"
     rm -f "${ZIP}"

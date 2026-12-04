@@ -309,6 +309,17 @@ In the **Lens Browser**:
 
 FlareSim ships a few starter looks in `looks/` as starting points.
 
+### Lens Search (find a lens from a reference flare)
+
+**Filter > FlareSim+ Lens Search** finds a `.lens` whose FlareSim+ ghosts land where the ghosts of a real lens do, from reference frames of a light moving around (ideally with a frame of the same set with the light off). It changes nothing in FlareSim+ until you press Apply.
+
+1. Connect the reference to **Ref** (and the light-off frame to **LightOff**). List the reference frames (**Frames**, or **Add Current Frame**), the **Light-off Frame** for each, the **T-stop** (one, or one per frame), **Focal Length**, **Sensor Width** and **Anamorphic Squeeze**; **FOV H** follows them. **Detect Letterbox** sets the picture area. **Use Selected** links the FlareSim+ node to apply the result to.
+2. **Detect Ghosts** finds the light and the ghosts on each frame and gives each ghost a box (A, B, ...) keyed per frame. On frames with a light-off frame it finds them well; on the others the set's own lights look like ghosts too, so boxes are placed where each ghost should be and are worth checking. Move and resize the boxes in the Viewer, **Add Ghost** for one it missed, **Off Here** to drop a ghost on a frame. Each ghost's Shape: Auto (the bright footprint), Oval (fits a ring's rim), Box is the outline (the box is the ghost; use it when something sits over the ghost), Position only. A frame written as `58p` in a ghost's frames uses only its position there. **Measure** draws what will be measured: yellow ellipses, the light in red.
+3. **Run Search** runs in the background with a progress bar and Cancel. Quick takes about a minute; **Full** (10-20 minutes) looks at every lens in more detail and is offered when Quick doesn't find one that passes. A one-time setup (a few seconds) runs the first time on each machine.
+4. The **Results** tab shows each reference ghost against the lens's ghost (pass needs position within 3 % of picture width, size within 25 %, aspect within 20 %); the lens's ghosts are drawn dashed in the Viewer. **Apply to FlareSim+** saves the lens to `~/.nuke/FlareSim/lenses` and sets it, and FOV H, on the linked node (Ctrl+Z undoes it). **Save Lens...** saves it elsewhere, e.g. a shared `FLARESIM_LENS_PATH` folder the render farm can see.
+
+The result is a plausible lens, not the real prescription: a library lens with an anamorphic front attachment, adjusted until its stock ghosts match. The search runs `lens_match/search.py` (installed next to the plugin) with Nuke's own Python and the CPU tool `flaresim_ghost_probe`; runs are kept in `~/.nuke/FlareSim/lens_search/`. The node draws nothing outside the GUI, so a farm render of a script containing it sees Ref unchanged.
+
 ---
 
 ## Anamorphic Support

@@ -65,7 +65,7 @@ foreach ($version in $Versions) {
 
     $outDir = Join-Path $DistDir "nuke$version"
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
-    Copy-Item (Join-Path $buildDir "FlareSimPlus.dll"), (Join-Path $buildDir "FlareSimPlus3D.dll"), (Join-Path $buildDir "flaresim_preview.dll") $outDir -Force
+    Copy-Item (Join-Path $buildDir "FlareSimPlus.dll"), (Join-Path $buildDir "FlareSimPlus3D.dll"), (Join-Path $buildDir "flaresim_preview.dll"), (Join-Path $buildDir "flaresim_ghost_probe.exe") $outDir -Force
     Write-Host "  OK -> $outDir" -ForegroundColor Green
     $succeeded += $version
 }

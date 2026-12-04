@@ -21,6 +21,12 @@ nuke.menu('Nodes').addCommand(
     'Filter/FlareSim+ 3D',
     'nuke.createNode("FlareSimPlus3D", "ghost_render Smooth")',
 )
+# Finds a .lens whose ghosts match a reference flare (a Group node; needs
+# the lens_match/ folder installed next to the plugin).
+nuke.menu('Nodes').addCommand(
+    'Filter/FlareSim+ Lens Search',
+    'import FlareSimPlus_LensSearch; FlareSimPlus_LensSearch.create()',
+)
 
 try:
     import FlareSimPlus_Header

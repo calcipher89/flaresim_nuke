@@ -53,6 +53,7 @@ for V in $VERSIONS; do
        && cmake --build "${BUILD_DIR}" -j"$(nproc)"; then
         mkdir -p "${DIST_DIR}/nuke${V}"
         cp "${BUILD_DIR}/FlareSimPlus.so" "${BUILD_DIR}/FlareSimPlus3D.so" "${BUILD_DIR}/flaresim_preview.so" "${DIST_DIR}/nuke${V}/"
+        cp "${BUILD_DIR}/flaresim_ghost_probe" "${DIST_DIR}/nuke${V}/"
         echo "  OK -> ${DIST_DIR}/nuke${V}"
         succeeded+=("${V}")
     else

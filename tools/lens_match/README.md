@@ -76,8 +76,23 @@ python3 search.py measured.json spec.json APL50 -o APL50.lens --focal 50 --mode 
 - **First run on a machine** makes the library's anamorphic attachment
   variants (1,370 files, a few seconds) in `~/.nuke/FlareSim/lens_match_cache`
   (`FLARESIM_LENS_MATCH_CACHE` to move it).  `--setup-only` does just that.
-- The probe is found at `build/flaresim_ghost_probe[.exe]` (or
-  `build/Release/`), or set `FLARESIM_GHOST_PROBE`.
+- The probe is found next to the scripts (installed), at
+  `build/flaresim_ghost_probe[.exe]` (or `build/Release/`), or set
+  `FLARESIM_GHOST_PROBE`.
+- **Installed with the plugin**: `cmake --install` (and the release zips)
+  put the probe, `search.py`, `refine.py`, `match_ref.py`, `lens_match.py` and
+  `make_anamorphic.py` in `lens_match/` next to the plugin; the library is
+  the plugin's `lenses/lens_files` (`FLARESIM_LENS_MATCH_LIBRARY` overrides
+  it).  These scripts use only the Python standard library, so Nuke's own
+  Python runs them.
+- **For a front end**: `--progress` prints
+  `@progress {"stage", "label", "stage_frac", "frac"}` lines on stdout
+  (stages setup, estimate, library, shortlist, refine, final; `frac` is 0-1
+  over the whole run), and `--json PATH` writes the result: `status`
+  (pass / fail / error with `message`), the `.lens` per stop, one row per
+  observation with the reference ghost and the lens's ghost (positions and
+  sizes in frame widths, as `measure_ref.py`), extra ghosts, runner-up starts
+  and per-stage times.
 - **Quick mode** (default):
   1. Estimate every library lens on 3 of the reference's frames (chosen far
      apart): each ghost's pupil patch is found with a paraxial trace, then
