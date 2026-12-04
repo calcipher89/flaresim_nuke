@@ -300,7 +300,9 @@ def build(g):
         g.addKnob(k)
         k = nuke.String_Knob('frames_' + s, 'frames')
         k.clearFlag(nuke.STARTLINE)
-        k.setTooltip('Reference frames ghost %s is measured on.  Empty removes the ghost.' % s)
+        k.setTooltip('Reference frames ghost %s is measured on, e.g. "47 48 58".  Add "p" to a frame (58p) to use '
+                     'only its position there (the shape is hidden or unclear on that frame).  Empty removes '
+                     'the ghost.' % s)
         g.addKnob(k)
         k = nuke.PyScript_Knob('remove_' + s, 'Off Here',
                                'import FlareSimPlus_LensSearch as L; L.remove_here(nuke.thisNode(), %r)' % s)
@@ -386,12 +388,19 @@ def refresh_slots(node):
 # ---------------------------------------------------------------------------
 # Frames and boxes
 # ---------------------------------------------------------------------------
-def parse_frames(text):
-    """'47 48 58', '101-109', '101-109x2', commas allowed -> sorted unique ints (in order given)."""
+def parse_frames(text, marked=None):
+    """'47 48 58', '101-109', '101-109x2', commas allowed -> unique ints in
+    the order given.  A single frame may end in "p" (a ghost measured for
+    its position only on that frame); those frames are added to the set
+    `marked` when it is given."""
     out = []
     for tok in re.split(r'[\s,]+', text.strip()):
         if not tok:
             continue
+        if re.match(r'^-?\d+p$', tok, re.I):
+            if marked is not None:
+                marked.add(int(tok[:-1]))
+            tok = tok[:-1]
         m = re.match(r'^(-?\d+)(?:-(-?\d+)(?:x(\d+))?)?$', tok)
         if not m:
             raise SearchError('Frames: "%s" is not a frame number or range.' % tok)
@@ -452,9 +461,11 @@ def add_current_frame(node):
     node['frames'].setValue(' '.join(str(v) for v in fr))
 
 
-def ghost_frames(node, s):
+def ghost_frames(node, s, position_only=None):
+    """Frames ghost s is measured on; frames marked "p" go into the set
+    position_only when given."""
     try:
-        return parse_frames(node['frames_' + s].value())
+        return parse_frames(node['frames_' + s].value(), position_only)
     except SearchError:
         return []
 
@@ -514,8 +525,9 @@ def add_ghost(node):
 
 def remove_here(node, s):
     f = int(nuke.frame())
-    fr = [v for v in ghost_frames(node, s) if v != f]
-    node['frames_' + s].setValue(' '.join(str(v) for v in fr))
+    p = set()
+    fr = [v for v in ghost_frames(node, s, p) if v != f]
+    node['frames_' + s].setValue(' '.join('%d%s' % (v, 'p' if v in p else '') for v in fr))
     refresh_slots(node)
 
 
@@ -732,10 +744,11 @@ def _measure(node, imgs, prog):
         rec = {'on': f, 'off': offs[f], 'light_px': [L[0], L[1]], 'light_sat_px': L[2],
                'light': list(gm.to_frame(area, L[0], L[1])), 'ghosts': {}}
         for s in SLOTS:
-            if f not in ghost_frames(node, s):
+            pos_only = set()
+            if f not in ghost_frames(node, s, pos_only):
                 continue
             box = box_at(node, s, f)
-            m = gm.measure_ghost(diff, box, area, shapes[s])
+            m = gm.measure_ghost(diff, box, area, shapes[s], position_only=f in pos_only)
             if m is None:
                 problems.append('ghost %s on frame %d: nothing measurable in the box' % (s, f))
                 continue

@@ -571,11 +571,12 @@ def from_frame(active, fx, fy):
     return cx + fx * w, cy - fy * w
 
 
-def measure_ghost(img, box, active, shape='auto'):
+def measure_ghost(img, box, active, shape='auto', position_only=False):
     """One ghost as measure_ref.measure writes it.  shape: 'auto'
     (footprint), 'oval' (rim fit), 'box' (the box is the ghost's outline,
     as measure_ref's artist ellipse) or 'position' (footprint centre only,
-    as measure_ref's use=position).  None when nothing is there."""
+    as measure_ref's use=position; position_only=True does the same with
+    any shape).  None when nothing is there."""
     m = measure_box(img, box, active)
     if m is None and shape != 'box':
         return None
@@ -595,7 +596,7 @@ def measure_ghost(img, box, active, shape='auto'):
     m.update({'pos': [fx, fy], 'sx': m['sx_px'] / w, 'sy': m['sy_px'] / w,
               'size': math.sqrt(m['sx_px'] * m['sy_px']) / w,
               'aspect': m['sx_px'] / m['sy_px'], 'box': [float(v) for v in box], 'use': 'full'})
-    if shape == 'position':
+    if shape == 'position' or position_only:
         m['use'] = 'position'
         for k in ('sx', 'sy', 'size', 'aspect'):
             m[k] = None

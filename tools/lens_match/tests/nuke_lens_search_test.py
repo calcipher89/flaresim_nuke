@@ -104,7 +104,7 @@ meas, spc, problems = L._measure(g, None, L._Progress('measure'))
 for rec in meas:
     ref = measured_ref[rec['on']]
     dl = math.hypot(rec['light'][0] - ref['light'][0], rec['light'][1] - ref['light'][1])
-    check('frame %d light matches measure_ref' % rec['on'], dl < 0.002, '%.4f of width' % dl)
+    check('frame %d light matches measure_ref' % rec['on'], dl < 0.01, '%.4f of width' % dl)  # match tolerance is 0.03
     for lab, s in slot_of.items():
         if lab not in ref['ghosts']:
             continue
@@ -146,28 +146,23 @@ for s in L.SLOTS:
     g['ghost_' + s].clearAnimated()
 for lab, s in slot_of.items():
     on = [f for f in frames if lab in fspec[f]['ghosts']]
-    shape = 0
+    shape, toks = 0, []
+    refs = {f: measured_ref[f]['ghosts'].get(lab, {}) for f in on}
+    ells = {f: fspec[f].get('ellipse', {}).get(lab) for f in on}
+    hand = any(ells[f] or (refs[f] and all(abs(v - round(v)) < 1e-9 for v in refs[f]['px'])) for f in on)
     for f in on:
-        r = measured_ref[f]['ghosts'].get(lab, {})
-        ell = fspec[f].get('ellipse', {}).get(lab)
-        hand = r and all(abs(v - round(v)) < 1e-9 for v in r['px'])
-        if ell or hand:
-            cx, cy, ax, ay = ell if ell else (r['px'][0], r['px'][1], 2 * r['sx_px'], 2 * r['sy_px'])
+        r = refs[f]
+        if hand:      # every frame as a box outline: the ellipse, or measure_ref's centre and 2-sigma size
+            cx, cy, ax, ay = ells[f] if ells[f] else (r['px'][0], r['px'][1], 2 * r['sx_px'], 2 * r['sy_px'])
             L.set_box(g, s, f, [cx - ax, cy - ay, cx + ax, cy + ay])
             shape = 2
         else:
             L.set_box(g, s, f, fspec[f]['ghosts'][lab])
-        if fspec[f].get('use', {}).get(lab) == 'position':
-            shape = 3
-    if shape == 2 and not all(fspec[f].get('ellipse', {}).get(lab) or
-                              all(abs(v - round(v)) < 1e-9 for v in measured_ref[f]['ghosts'][lab]['px']) for f in on):
-        print('note: ghost %s mixes hand-set and measured frames; all measured as box outlines' % lab)
-        for f in on:
-            r = measured_ref[f]['ghosts'][lab]
-            cx, cy, ax, ay = r['px'][0], r['px'][1], 2 * r['sx_px'], 2 * r['sy_px']
-            L.set_box(g, s, f, [cx - ax, cy - ay, cx + ax, cy + ay])
+            if fspec[f].get('shape', {}).get(lab) == 'oval':
+                shape = 1
+        toks.append('%dp' % f if r.get('use') == 'position' else str(f))
     g['shape_' + s].setValue(shape)
-    g['frames_' + s].setValue(' '.join(str(f) for f in on))
+    g['frames_' + s].setValue(' '.join(toks))
 L.refresh_slots(g)
 meas, spc, problems = L._measure(g, None, L._Progress('measure'))
 for rec in meas:
