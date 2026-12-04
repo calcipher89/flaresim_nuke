@@ -5,8 +5,8 @@ Major updates and bug fixes for FlareSim+, newest first. Version numbers match t
 ## Unreleased
 
 ### Added
-- **FlareSim+ Lens Search** node (Filter menu): finds a lens whose ghosts match a reference flare. Detects the light and the ghosts on the reference frames (editable boxes per ghost and frame), runs the lens search in the background with a progress bar and Cancel (Quick about a minute, Full 10-20 minutes), shows each ghost's match on a Results tab and in the Viewer, and applies the lens to a FlareSim+ node (one undo step) or saves it. Nuke 15.1. (#56)
-- `flaresim_ghost_probe` and the lens search scripts are now built and installed with the plugin, in `lens_match/`. (#56)
+- **FlareSim+ Lens Search** node (Filter menu): finds a lens whose ghosts match a reference flare. Detects the light and the ghosts on the reference frames (editable boxes per ghost and frame), runs the lens search in the background with a progress bar and Cancel (Quick about a minute, Full 10-20 minutes), shows each ghost's match on a Results tab and in the Viewer, and applies the lens to a FlareSim+ node (one undo step) or saves it. Nuke 15.1. (#57)
+- `flaresim_ghost_probe` and the lens search scripts are now built and installed with the plugin, in `lens_match/`. (#57)
 
 ## 1.6.0-beta1 (2026-10-25)
 
